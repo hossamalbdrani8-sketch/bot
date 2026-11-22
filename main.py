@@ -63,9 +63,9 @@ except ImportError:
 APP = "AI PRO MAX"
 VERSION = "V2040 MARKET HUNTER"
 
-SCAN_SECONDS = max(30, int(os.getenv("SCAN_SECONDS", "300")))
-BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "20")))
-WORKERS = max(1, int(os.getenv("WORKERS", "4")))
+SCAN_SECONDS = max(30, int(os.getenv("SCAN_SECONDS", "120")))
+BATCH_SIZE = max(1, int(os.getenv("BATCH_SIZE", "80")))
+WORKERS = max(1, int(os.getenv("WORKERS", "6")))
 SYMBOL_REFRESH_SECONDS = max(300, int(os.getenv("SYMBOL_REFRESH_SECONDS", "21600")))
 TICKER_REFRESH_SECONDS = max(300, int(os.getenv("TICKER_REFRESH_SECONDS", "3600")))
 ALERT_COOLDOWN_SECONDS = max(60, int(os.getenv("ALERT_COOLDOWN_SECONDS", "1800")))
@@ -901,9 +901,16 @@ def update_targets(market,symbol,tf,high):
 
 def signal_events(market,symbol,tf,result):
     old=get_state(market,symbol,tf)
-    price=result["price"]; current_rsi=result["rsi"]; events=[]
+    price=result["price"]; current_rsi=result["rsi"]; change=result.get("change",0); events=[]
     if not old:
-        old={"price":price,"rsi":current_rsi,"ema":{},"volume_ratio":0,"accumulation":False}
+        old={"price":price,"rsi":current_rsi,"ema":{},"volume_ratio":0,"accumulation":False,"change":0}
+
+    # Immediate leader / strong upward momentum signal (+2.0% or higher, including first scan)
+    if change>=5.0 and old.get("change",0)<5.0:
+        events.append(f"انفجار سعري متصدر ({change:+.2f}%)")
+    elif change>=2.0 and old.get("change",0)<2.0:
+        events.append(f"زخم صعود قوي ({change:+.2f}%)")
+
     old_ema=old.get("ema",{})
     for period,value in result["ema"].items():
         if value is None: continue
@@ -933,7 +940,7 @@ def signal_events(market,symbol,tf,result):
             events.append("اختراق سعري مع نشاط فوليوم")
 
     save_state(market,symbol,tf,{
-        "price":price,"rsi":current_rsi,
+        "price":price,"rsi":current_rsi,"change":change,
         "ema":{str(k):(price>=v if v is not None else None) for k,v in result["ema"].items()},
         "volume_ratio":result["volume_ratio"],"accumulation":result["accumulation"]
     })
