@@ -36,7 +36,7 @@ WORKERS = int(os.getenv("WORKERS", "4"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 
 US_MIN_PRICE = 0.12
-TIMEFRAMES = ["5m", "15m", "1h", "1d"]
+TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
 
 SIFTING_KEY = os.getenv("SIFTING_API_KEY", "")
 SAHMK_KEY = os.getenv("SAHMK_API_KEY", "") or os.getenv("TASI_TOKEN", "")
@@ -80,7 +80,8 @@ log = logging.getLogger("AIPROMAX")
 
 def db():
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.execute("PRAGMA journal_mode=WAL;")
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS states (
@@ -260,6 +261,7 @@ def create_dashboard(market, item, tf, result, events, hits):
 
     is_up = result["change"] > 0
     is_down = result["change"] < 0
+    score = result.get("score", 10)
 
     white = "#F7FAFF"
     green = "#18E082"
@@ -274,10 +276,14 @@ def create_dashboard(market, item, tf, result, events, hits):
     navy_border = "#26456C"
     muted = "#B2C6DE"
     gold = "#FFD15C"
+    gold_soft = "#2E2510"
 
     accent_main = green if is_up else (red if is_down else gold)
     accent_bg = green_soft if is_up else (red_soft if is_down else "#2C2512")
     accent_border = green_border if is_up else (red_border if is_down else gold)
+
+    score_color = green if score >= 75 else (gold if score >= 45 else muted)
+    score_bg = green_soft if score >= 75 else (gold_soft if score >= 45 else navy_card)
 
     market_name = {
         "US": "السوق الأمريكي",
@@ -343,7 +349,7 @@ def create_dashboard(market, item, tf, result, events, hits):
 
     # حالة الصعود/الهبوط بخط 58
     draw.rounded_rectangle(
-        (95, 305, 535, 415),
+        (95, 305, 515, 415),
         radius=22,
         fill=accent_bg,
         outline=accent_border,
@@ -351,10 +357,27 @@ def create_dashboard(market, item, tf, result, events, hits):
     )
     draw_rtl(
         draw,
-        (315, 360),
+        (305, 360),
         f"{direction} {result['change']:+.2f}%",
         data_font,
         accent_main,
+        anchor="mm"
+    )
+
+    # أفضلية التقييم (10 - 100)
+    draw.rounded_rectangle(
+        (535, 305, 995, 415),
+        radius=22,
+        fill=score_bg,
+        outline=score_color,
+        width=3
+    )
+    draw_rtl(
+        draw,
+        (765, 360),
+        f"أفضلية: {score}/100",
+        data_font,
+        score_color,
         anchor="mm"
     )
 
@@ -377,14 +400,24 @@ def create_dashboard(market, item, tf, result, events, hits):
         muted,
         anchor="ra"
     )
-    draw_rtl(
-        draw,
-        (95, 695),
-        f"التغير: {result['change']:+.2f}%   •   الحالة: {direction}",
-        data_font,
-        accent_main,
-        anchor="la"
-    )
+    if result.get("near_weekly_breakout"):
+        draw_rtl(
+            draw,
+            (95, 695),
+            "🟢 قبل اختراق مقاومة أسبوعية",
+            data_font,
+            green,
+            anchor="la"
+        )
+    else:
+        draw_rtl(
+            draw,
+            (95, 695),
+            f"التغير: {result['change']:+.2f}%   •   الحالة: {direction}",
+            data_font,
+            accent_main,
+            anchor="la"
+        )
 
     # =====================================================
     # 3) بيانات السيولة والمؤشرات (y: 815 -> 1435)
@@ -859,12 +892,34 @@ async def get_crypto_symbols(session):
 # MARKET DATA
 # =========================================================
 
+def aggregate_bars(bars, factor):
+    if factor <= 1 or not bars:
+        return bars
+
+    merged = []
+    for i in range(0, len(bars), factor):
+        chunk = bars[i:i + factor]
+        if len(chunk) < factor:
+            break
+        merged.append({
+            "open": chunk[0]["open"],
+            "high": max(x["high"] for x in chunk),
+            "low": min(x["low"] for x in chunk),
+            "close": chunk[-1]["close"],
+            "volume": sum(x["volume"] for x in chunk),
+            "time": chunk[-1]["time"]
+        })
+    return merged
+
 async def us_bars(session, symbol, interval):
     if not SIFTING_KEY:
         return []
 
+    api_interval = "1h" if interval in ("2h", "4h") else interval
+    factor = 2 if interval == "2h" else (4 if interval == "4h" else 1)
+
     end = datetime.now(timezone.utc)
-    days = 5 if interval in ("5m", "15m") else 40
+    days = 7 if api_interval in ("3m", "5m", "15m") else 45
 
     data = await get_json(
         session,
@@ -876,7 +931,7 @@ async def us_bars(session, symbol, interval):
         params={
             "start": (end - timedelta(days=days)).strftime("%Y-%m-%d"),
             "end": end.strftime("%Y-%m-%d"),
-            "interval": interval,
+            "interval": api_interval,
             "limit": 500
         }
     )
@@ -884,7 +939,7 @@ async def us_bars(session, symbol, interval):
     if not data:
         return []
 
-    return [{
+    bars = [{
         "open": float(x["o"]),
         "high": float(x["h"]),
         "low": float(x["l"]),
@@ -894,25 +949,30 @@ async def us_bars(session, symbol, interval):
     } for x in data.get("data", [])
         if all(k in x for k in ("o", "h", "l", "c", "v"))]
 
+    return aggregate_bars(bars, factor)
+
 async def sa_bars(session, symbol, interval):
     if not SAHMK_KEY:
         return []
 
     interval_map = {
-        "5m": "5min",
-        "15m": "15min",
-        "1h": "60min",
-        "1d": "1d"
+        "3m": ("1min", 3),
+        "5m": ("5min", 1),
+        "15m": ("15min", 1),
+        "1h": ("60min", 1),
+        "2h": ("60min", 2),
+        "4h": ("60min", 4)
     }
 
-    days = 30 if interval != "1d" else 180
+    api_interval, factor = interval_map.get(interval, ("15min", 1))
+    days = 10 if api_interval in ("1min", "5min") else 35
 
     data = await get_json(
         session,
         f"{SAHMK_API}/historical/{symbol}/",
         headers={"X-API-Key": SAHMK_KEY},
         params={
-            "interval": interval_map[interval],
+            "interval": api_interval,
             "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
             "to": datetime.now().strftime("%Y-%m-%d"),
             "limit": 500
@@ -924,7 +984,7 @@ async def sa_bars(session, symbol, interval):
 
     rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
-    return [{
+    bars = [{
         "open": float(x["open"]),
         "high": float(x["high"]),
         "low": float(x["low"]),
@@ -934,6 +994,8 @@ async def sa_bars(session, symbol, interval):
     } for x in rows
         if all(k in x for k in ("open", "high", "low", "close", "volume"))]
 
+    return aggregate_bars(bars, factor)
+
 async def crypto_bars(session, symbol, interval):
     data = await get_json(
         session,
@@ -941,7 +1003,7 @@ async def crypto_bars(session, symbol, interval):
         params={
             "symbol": symbol,
             "interval": interval,
-            "limit": 200
+            "limit": 250
         }
     )
 
@@ -1030,7 +1092,53 @@ def vwap(bars):
 
     return total / total_volume
 
-def analyze(bars):
+def weekly_window_size(tf):
+    return {
+        "3m": 220,
+        "5m": 200,
+        "15m": 160,
+        "1h": 100,
+        "2h": 60,
+        "4h": 42
+    }.get(tf, 60)
+
+def preference_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly_breakout):
+    score = 10
+
+    if volume_ratio >= 2.5:
+        score += 25
+    elif volume_ratio >= 1.8:
+        score += 20
+    elif volume_ratio >= 1.3:
+        score += 12
+    elif volume_ratio >= 1.0:
+        score += 6
+
+    if buyer_proxy >= 80:
+        score += 20
+    elif buyer_proxy >= 65:
+        score += 14
+    elif buyer_proxy >= 50:
+        score += 8
+
+    above_emas = sum(1 for v in emas.values() if v is not None and price >= v)
+    score += above_emas * 5
+
+    if current_vwap and price >= current_vwap:
+        score += 10
+
+    if accumulation:
+        score += 7
+
+    if near_weekly_breakout:
+        score += 8
+
+    if current_rsi is not None and (current_rsi >= 20):
+        score += 5
+
+    return max(10, min(100, int(round(score))))
+
+def analyze(bars, tf="15m"):
     if len(bars) < 30:
         return None
 
@@ -1052,6 +1160,13 @@ def analyze(bars):
     support = min(x["low"] for x in bars[-30:])
     resistance = max(x["high"] for x in bars[-30:])
 
+    w_size = weekly_window_size(tf)
+    weekly_bars = bars[-(w_size + 1):-1] if len(bars) > 5 else bars[:-1]
+    weekly_resistance = max(x["high"] for x in weekly_bars) if weekly_bars else resistance
+
+    dist_to_weekly = ((weekly_resistance - price) / weekly_resistance) * 100 if weekly_resistance > 0 else 999
+    near_weekly_breakout = (0 < dist_to_weekly <= 2.5) and (price > previous)
+
     recent_range = (
         max(x["high"] for x in bars[-8:])
         - min(x["low"] for x in bars[-8:])
@@ -1069,6 +1184,11 @@ def analyze(bars):
         (bars[-1]["close"] - bars[-1]["low"]) / candle_range
     ) * 100
 
+    score = preference_score(
+        price, current_rsi, current_vwap, emas,
+        volume_ratio, buyer_proxy, accumulation, near_weekly_breakout
+    )
+
     return {
         "price": price,
         "previous": previous,
@@ -1081,8 +1201,11 @@ def analyze(bars):
         "volume_ratio": volume_ratio,
         "support": support,
         "resistance": resistance,
+        "weekly_resistance": weekly_resistance,
+        "near_weekly_breakout": near_weekly_breakout,
         "accumulation": accumulation,
-        "buyer_proxy": buyer_proxy
+        "buyer_proxy": buyer_proxy,
+        "score": score
     }
 
 # =========================================================
@@ -1160,11 +1283,15 @@ def signal_events(market, symbol, tf, result, item_name=""):
             "ema": {},
             "volume_ratio": 0,
             "accumulation": False,
+            "near_weekly_breakout": False,
             "name": item_name
         }
 
     if item_name and old.get("name") and old.get("name") != item_name:
         events.append("تحديث بيانات السهم")
+
+    if result.get("near_weekly_breakout") and not old.get("near_weekly_breakout", False):
+        events.append("🟢 قبل اختراق مقاومة أسبوعية")
 
     old_ema = old.get("ema", {})
 
@@ -1185,11 +1312,10 @@ def signal_events(market, symbol, tf, result, item_name=""):
         old_rsi = old.get("rsi")
 
         if old_rsi is not None:
-            for zone in (20, 40, 50, 60, 70, 80, 100):
-                if old_rsi < zone <= current_rsi:
-                    events.append(f"RSI اخترق {zone} للأعلى")
-                elif old_rsi > zone >= current_rsi:
-                    events.append(f"RSI كسر {zone} للأسفل")
+            if old_rsi < 20 <= current_rsi:
+                events.append("RSI اخترق منطقة 20 للأعلى")
+            if old_rsi < 100 <= current_rsi:
+                events.append("RSI اخترق منطقة 100 للأعلى")
 
     if (
         result["volume_ratio"] >= 1.5
@@ -1221,6 +1347,7 @@ def signal_events(market, symbol, tf, result, item_name=""):
         },
         "volume_ratio": result["volume_ratio"],
         "accumulation": result["accumulation"],
+        "near_weekly_breakout": result.get("near_weekly_breakout", False),
         "name": item_name
     })
 
@@ -1237,16 +1364,22 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
         log.error("%s: Telegram credentials missing", market)
         return False
 
+    weekly_note = "\n🟢 قبل اختراق مقاومة أسبوعية" if result.get("near_weekly_breakout") else ""
+    events_note = f"\nالإشارات: {' | '.join(events)}" if events else ""
+
+    caption = (
+        f"AI PRO MAX V12 | {market}\n"
+        f"{item['symbol']} | {tf}\n"
+        f"أفضلية التقييم: {result.get('score', 10)}/100\n"
+        f"السعر: {result['price']:.6f}\n"
+        f"التغير: {result['change']:+.2f}%"
+        f"{weekly_note}"
+        f"{events_note}"
+    )
+
     try:
         photo = create_dashboard(
             market, item, tf, result, events, hits
-        )
-
-        caption = (
-            f"AI PRO MAX V12 | {market}\n"
-            f"{item['symbol']} | {tf}\n"
-            f"السعر: {result['price']:.6f}\n"
-            f"التغير: {result['change']:+.2f}%"
         )
 
         return await telegram_photo(
@@ -1261,8 +1394,11 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
             session, token, chat,
             f"AI PRO MAX | {market}\n"
             f"{item['symbol']} | {tf}\n"
+            f"أفضلية التقييم: {result.get('score', 10)}/100\n"
             f"السعر: {result['price']:.6f}\n"
             f"التغير: {result['change']:+.2f}%"
+            f"{weekly_note}"
+            f"{events_note}"
         )
 
 # =========================================================
@@ -1285,7 +1421,7 @@ async def scan_one(session, market, item):
             if len(bars) < 30:
                 continue
 
-            result = analyze(bars)
+            result = analyze(bars, tf)
 
             if not result:
                 continue
