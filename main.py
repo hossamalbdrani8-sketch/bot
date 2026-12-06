@@ -36,7 +36,6 @@ WORKERS = int(os.getenv("WORKERS", "4"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 
 US_MIN_PRICE = 0.12
-# الفواصل الزمنية المطلوبة: 3 دقائق، 5، 15، ساعة، ساعتين، 4 ساعات
 TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
 
 # المفاتيح الموجودة فقط (بدون إضافة أي مفتاح خارجي)
@@ -53,7 +52,6 @@ US_CHAT = os.getenv("US_CHAT_ID", "") or GENERAL_CHAT
 TASI_CHAT = os.getenv("TASI_CHAT_ID", "") or GENERAL_CHAT
 CRYPTO_CHAT = os.getenv("CRYPTO_CHAT_ID", "") or GENERAL_CHAT
 
-# تحديد أزواج التسعير للعملات الرقمية (افتراضياً USD و USDT لجميع العملات)
 CRYPTO_QUOTES = {
     q.strip().upper()
     for q in os.getenv("CRYPTO_QUOTES", "USD,USDT").split(",")
@@ -176,7 +174,6 @@ def is_market_open(market):
     if market in ("US", "CRYPTO"):
         return True
     if market == "TASI":
-        # السعودي 24/5 (الأحد إلى الخميس بتوقيت الرياض، متوقف الجمعة والسبت)
         now_sa = datetime.now(RIYADH_TZ)
         return now_sa.weekday() in (6, 0, 1, 2, 3)
     return False
@@ -681,7 +678,6 @@ async def get_sa_symbols(session):
     return symbols
 
 async def get_crypto_symbols(session):
-    # جلب جميع العملات الرقمية المتاحة من Twelve Data بدون Binance
     if not TWELVE_KEY:
         return []
 
@@ -717,7 +713,7 @@ async def get_crypto_symbols(session):
     return symbols
 
 # =========================================================
-# MARKET DATA (معالجة الفواصل 3m, 5m, 15m, 1h, 2h, 4h)
+# MARKET DATA
 # =========================================================
 
 def aggregate_bars(bars, factor):
@@ -825,7 +821,6 @@ async def sa_bars(session, symbol, interval):
     return aggregate_bars(bars, factor)
 
 async def crypto_bars(session, symbol, interval):
-    # يستخدم TWELVEDATA_API_KEY فقط بدون Binance
     if not TWELVE_KEY:
         return []
 
@@ -931,3 +926,551 @@ def atr(bars, period=14):
 
 def vwap(bars, tf="15m"):
     window = {
+        "3m": 50,
+        "5m": 48,
+        "15m": 32,
+        "1h": 24,
+        "2h": 20,
+        "4h": 18
+    }.get(tf, 30)
+
+    recent = bars[-window:]
+    total_volume = sum(x["volume"] for x in recent)
+
+    if total_volume <= 0:
+        return None
+
+    total = sum(
+        ((x["high"] + x["low"] + x["close"]) / 3) * x["volume"]
+        for x in recent
+    )
+
+    return total / total_volume
+
+def weekly_candles_count(tf):
+    return {
+        "3m": 220,
+        "5m": 200,
+        "15m": 160,
+        "1h": 100,
+        "2h": 60,
+        "4h": 42
+    }.get(tf, 60)
+
+def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly):
+    score = 10
+
+    if volume_ratio >= 2.5:
+        score += 25
+    elif volume_ratio >= 1.8:
+        score += 20
+    elif volume_ratio >= 1.3:
+        score += 12
+    elif volume_ratio >= 1.0:
+        score += 6
+
+    if buyer_proxy >= 80:
+        score += 20
+    elif buyer_proxy >= 65:
+        score += 14
+    elif buyer_proxy >= 50:
+        score += 8
+
+    above_emas = sum(1 for v in emas.values() if v is not None and price >= v)
+    score += above_emas * 5
+
+    if current_vwap and price >= current_vwap:
+        score += 10
+
+    if accumulation:
+        score += 7
+    if near_weekly:
+        score += 8
+
+    if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 60):
+        score += 5
+
+    return max(10, min(100, int(round(score))))
+
+def analyze(bars, tf="15m"):
+    if len(bars) < 30:
+        return None
+
+    closes = [x["close"] for x in bars]
+    volumes = [x["volume"] for x in bars]
+
+    price = closes[-1]
+    previous = closes[-2]
+
+    current_rsi = rsi(closes)
+    current_atr = atr(bars)
+    current_vwap = vwap(bars, tf)
+
+    emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
+
+    avg_volume = sum(volumes[-21:-1]) / 20
+    volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 0
+
+    support = min(x["low"] for x in bars[-30:])
+    resistance = max(x["high"] for x in bars[-30:])
+
+    w_count = weekly_candles_count(tf)
+    weekly_slice = bars[-(w_count + 1):-1] if len(bars) > 5 else bars[:-1]
+    weekly_resistance = max(x["high"] for x in weekly_slice) if weekly_slice else resistance
+
+    dist_to_weekly = ((weekly_resistance - price) / weekly_resistance) * 100 if weekly_resistance > 0 else 999
+    near_weekly_breakout = (0 < dist_to_weekly <= 2.5) and (price > previous)
+
+    recent_range = (
+        max(x["high"] for x in bars[-8:])
+        - min(x["low"] for x in bars[-8:])
+    )
+
+    accumulation = (
+        current_atr is not None
+        and recent_range <= current_atr * 2.5
+        and volume_ratio >= 1.15
+    )
+
+    candle_range = max(bars[-1]["high"] - bars[-1]["low"], 1e-9)
+
+    buyer_proxy = (
+        (bars[-1]["close"] - bars[-1]["low"]) / candle_range
+    ) * 100
+
+    score = calculate_score(
+        price, current_rsi, current_vwap, emas,
+        volume_ratio, buyer_proxy, accumulation, near_weekly_breakout
+    )
+
+    return {
+        "price": price,
+        "previous": previous,
+        "change": ((price / previous) - 1) * 100 if previous else 0,
+        "rsi": current_rsi,
+        "atr": current_atr,
+        "vwap": current_vwap,
+        "ema": emas,
+        "volume": volumes[-1],
+        "volume_ratio": volume_ratio,
+        "support": support,
+        "resistance": resistance,
+        "weekly_resistance": weekly_resistance,
+        "near_weekly_breakout": near_weekly_breakout,
+        "accumulation": accumulation,
+        "buyer_proxy": buyer_proxy,
+        "score": score
+    }
+
+# =========================================================
+# TARGETS 1-20
+# =========================================================
+
+def create_targets(market, symbol, tf, price, current_atr):
+    if not current_atr or current_atr <= 0:
+        return
+
+    con = db()
+
+    existing = con.execute("""
+        SELECT COUNT(*) FROM targets
+        WHERE market=? AND symbol=? AND timeframe=?
+    """, (market, symbol, tf)).fetchone()[0]
+
+    if existing:
+        con.close()
+        return
+
+    for number in range(1, 21):
+        target_price = price + current_atr * 0.5 * number
+
+        con.execute("""
+            INSERT OR IGNORE INTO targets
+            VALUES(?,?,?,?,?,?,?)
+        """, (
+            market, symbol, tf, number,
+            target_price, 0, time.time()
+        ))
+
+    con.commit()
+    con.close()
+
+def update_targets(market, symbol, tf, high):
+    con = db()
+
+    rows = con.execute("""
+        SELECT target_no,target_price FROM targets
+        WHERE market=? AND symbol=? AND timeframe=? AND hit=0
+        ORDER BY target_no
+    """, (market, symbol, tf)).fetchall()
+
+    hits = []
+
+    for number, target_price in rows:
+        if high >= target_price:
+            con.execute("""
+                UPDATE targets SET hit=1
+                WHERE market=? AND symbol=? AND timeframe=? AND target_no=?
+            """, (market, symbol, tf, number))
+
+            hits.append((number, target_price))
+
+    con.commit()
+    con.close()
+    return hits
+
+# =========================================================
+# SIGNAL ENGINE
+# =========================================================
+
+def signal_events(market, symbol, tf, result, item_name=""):
+    old = get_state(market, symbol, tf)
+
+    price = result["price"]
+    current_rsi = result["rsi"]
+    events = []
+
+    if not old:
+        old = {
+            "price": price,
+            "rsi": current_rsi,
+            "ema": {},
+            "volume_ratio": 0,
+            "accumulation": False,
+            "near_weekly_breakout": False,
+            "name": item_name
+        }
+
+    if item_name and old.get("name") and old.get("name") != item_name:
+        events.append("تحديث بيانات السهم")
+
+    if result["near_weekly_breakout"] and not old.get("near_weekly_breakout", False):
+        events.append("🟢 قبل اختراق مقاومة أسبوعية")
+
+    old_ema = old.get("ema", {})
+    for period, value in result["ema"].items():
+        if value is None:
+            continue
+
+        was_above = old_ema.get(str(period))
+        is_above = price >= value
+
+        if was_above is not None and was_above != is_above:
+            if is_above:
+                events.append(f"اختراق EMA{period} للأعلى")
+            else:
+                events.append(f"كسر EMA{period} للأسفل")
+
+    if current_rsi is not None:
+        old_rsi = old.get("rsi")
+
+        if old_rsi is not None:
+            if old_rsi < 20 <= current_rsi:
+                events.append("RSI اخترق منطقة 20 للأعلى")
+            if old_rsi < 100 <= current_rsi:
+                events.append("RSI اخترق منطقة 100 للأعلى")
+
+    if (
+        result["volume_ratio"] >= 1.5
+        and old.get("volume_ratio", 0) < 1.5
+    ):
+        events.append("ارتفاع نشاط الفوليوم")
+
+    if result["accumulation"] and not old.get("accumulation", False):
+        events.append("احتمال تجميع سعري")
+
+    if (
+        result["vwap"]
+        and old.get("price", price) < result["vwap"] <= price
+    ):
+        events.append("اختراق VWAP للأعلى")
+
+    elif (
+        result["vwap"]
+        and old.get("price", price) > result["vwap"] >= price
+    ):
+        events.append("كسر VWAP للأسفل")
+
+    save_state(market, symbol, tf, {
+        "price": price,
+        "rsi": current_rsi,
+        "ema": {
+            str(k): (price >= v if v is not None else None)
+            for k, v in result["ema"].items()
+        },
+        "volume_ratio": result["volume_ratio"],
+        "accumulation": result["accumulation"],
+        "near_weekly_breakout": result["near_weekly_breakout"],
+        "name": item_name
+    })
+
+    return events
+
+# =========================================================
+# SEND DASHBOARD
+# =========================================================
+
+async def send_dashboard(session, market, item, tf, result, events, hits):
+    token, chat = bot_details(market)
+
+    if not token or not chat:
+        log.error("%s: Telegram credentials missing", market)
+        return False
+
+    weekly_line = "🟢 تنبيه: قبل اختراق مقاومة أسبوعية\n" if result["near_weekly_breakout"] else ""
+    events_line = f"الإشارات: {' | '.join(events)}\n" if events else ""
+    hits_line = f"الأهداف المحققة: {', '.join(f'هدف {n}' for n, _ in hits)}\n" if hits else ""
+
+    caption = (
+        f"AI PRO MAX V12 | {market}\n"
+        f"{item['symbol']} | الفاصل: {tf}\n"
+        f"⭐ تقييم الأفضلية: {result['score']} / 100\n"
+        f"{weekly_line}"
+        f"السعر: {result['price']:.6f} ({result['change']:+.2f}%)\n"
+        f"المقاومة الأسبوعية: {result['weekly_resistance']:.6f}\n"
+        f"{events_line}"
+        f"{hits_line}"
+    ).strip()
+
+    try:
+        photo = create_dashboard(
+            market, item, tf, result, events, hits
+        )
+
+        return await telegram_photo(
+            session, token, chat, photo, caption
+        )
+
+    except Exception as exc:
+        log.exception("Dashboard error: %s", exc)
+        return await telegram_text(session, token, chat, caption)
+
+# =========================================================
+# SCAN ONE SYMBOL
+# =========================================================
+
+async def scan_one(session, market, item):
+    symbol = item["symbol"]
+    messages = []
+
+    for tf in TIMEFRAMES:
+        try:
+            if market == "US":
+                bars = await us_bars(session, symbol, tf)
+            elif market == "TASI":
+                bars = await sa_bars(session, symbol, tf)
+            else:
+                bars = await crypto_bars(session, symbol, tf)
+
+            if len(bars) < 30:
+                continue
+
+            result = analyze(bars, tf)
+
+            if not result:
+                continue
+
+            if market == "US" and result["price"] < US_MIN_PRICE:
+                continue
+
+            create_targets(
+                market, symbol, tf,
+                result["price"], result["atr"]
+            )
+
+            hits = update_targets(
+                market, symbol, tf, bars[-1]["high"]
+            )
+
+            events = signal_events(
+                market, symbol, tf, result, item.get("name", symbol)
+            )
+
+            if events or hits:
+                messages.append((
+                    item, tf, result, events, hits
+                ))
+
+        except Exception as exc:
+            log.exception(
+                "Scan error %s %s %s: %s",
+                market, symbol, tf, exc
+            )
+
+    return messages
+
+# =========================================================
+# MARKET PROCESSING
+# =========================================================
+
+async def process_market(session, market, symbols):
+    if not is_market_open(market):
+        log.info("%s closed by schedule", market)
+        return
+
+    if not symbols:
+        log.warning("%s universe empty", market)
+        return
+
+    start = get_cursor(market)
+    end = min(start + BATCH_SIZE, len(symbols))
+
+    batch = symbols[start:end]
+
+    if not batch:
+        start = 0
+        end = min(BATCH_SIZE, len(symbols))
+        batch = symbols[start:end]
+
+    semaphore = asyncio.Semaphore(WORKERS)
+
+    async def limited(item):
+        async with semaphore:
+            return await scan_one(session, market, item)
+
+    results = await asyncio.gather(
+        *(limited(item) for item in batch),
+        return_exceptions=True
+    )
+
+    reports = []
+
+    for result in results:
+        if isinstance(result, list):
+            reports.extend(result)
+        elif isinstance(result, Exception):
+            log.error("Batch error: %s", result)
+
+    set_cursor(
+        market,
+        0 if end >= len(symbols) else end
+    )
+
+    sent = 0
+
+    for item, tf, result, events, hits in reports:
+        success = await send_dashboard(
+            session, market, item, tf, result, events, hits
+        )
+
+        if success:
+            sent += 1
+
+        await asyncio.sleep(0.4)
+
+    log.info(
+        "%s scanned %s/%s | reports=%s | sent=%s",
+        market, end, len(symbols), len(reports), sent
+    )
+
+# =========================================================
+# MAIN LOOP
+# =========================================================
+
+async def main():
+    db()
+
+    connector = aiohttp.TCPConnector(
+        limit=WORKERS + 10,
+        ttl_dns_cache=300
+    )
+
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    async with aiohttp.ClientSession(
+        connector=connector,
+        timeout=timeout
+    ) as session:
+
+        schedules = {
+            "US": "24/7",
+            "TASI": "24/5",
+            "CRYPTO": "مفتوح (جميع العملات - بدون Binance)"
+        }
+
+        for market in ("US", "TASI", "CRYPTO"):
+            token, chat = bot_details(market)
+
+            await telegram_text(
+                session,
+                token,
+                chat,
+                f"AI PRO MAX V12 ULTRA HD\n"
+                f"تم تشغيل بوت {market}\n"
+                f"نظام الفحص: {schedules[market]}\n"
+                f"الفواصل: {' | '.join(TIMEFRAMES)}\n"
+                f"دورة الفحص: {SCAN_SECONDS} ثانية\n"
+                f"لوحات التداول: صور عالية الدقة\n"
+                f"تقييم الأفضلية: 10 إلى 100\n"
+                f"الأهداف: 1 إلى 20\n"
+                f"قاعدة البيانات: مفعلة"
+            )
+
+        universes = {
+            "US": [],
+            "TASI": [],
+            "CRYPTO": []
+        }
+
+        last_refresh = 0
+
+        while True:
+            try:
+                if time.time() - last_refresh >= 21600:
+                    log.info("Refreshing market symbols")
+
+                    us, sa, crypto = await asyncio.gather(
+                        get_us_symbols(session),
+                        get_sa_symbols(session),
+                        get_crypto_symbols(session)
+                    )
+
+                    if us:
+                        universes["US"] = us
+
+                    if sa:
+                        universes["TASI"] = sa
+
+                    if crypto:
+                        universes["CRYPTO"] = crypto
+
+                    last_refresh = time.time()
+
+                    for market, symbols in universes.items():
+                        token, chat = bot_details(market)
+
+                        await telegram_text(
+                            session,
+                            token,
+                            chat,
+                            f"تحديث قائمة {market}\n"
+                            f"عدد الرموز: {len(symbols):,}\n"
+                            f"الفحص المستمر فعال"
+                        )
+
+                for market in ("US", "TASI", "CRYPTO"):
+                    await process_market(
+                        session,
+                        market,
+                        universes[market]
+                    )
+
+                log.info(
+                    "Next scan in %s seconds",
+                    SCAN_SECONDS
+                )
+
+                await asyncio.sleep(SCAN_SECONDS)
+
+            except asyncio.CancelledError:
+                raise
+
+            except Exception:
+                log.exception("MAIN LOOP ERROR")
+                await asyncio.sleep(15)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        log.info("Bot stopped manually")
