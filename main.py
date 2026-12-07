@@ -484,14 +484,14 @@ async def get_json(session, url, headers=None, params=None, retries=3):
                     continue
 
                 if response.status >= 400:
-                    log.warning("HTTP %s: %s",
-                                response.status, (await response.text())[:200])
+                    log.warning("HTTP %s (%s): %s",
+                                response.status, url, (await response.text())[:200])
                     return None
 
                 return await response.json(content_type=None)
 
         except Exception as exc:
-            log.warning("HTTP error: %s", exc)
+            log.warning("HTTP error (%s): %s", url, exc)
             await asyncio.sleep(2 * (attempt + 1))
 
     return None
@@ -622,60 +622,86 @@ async def get_sa_symbols(session):
         log.error("SAHMK_API_KEY missing")
         return []
 
-    headers = {"X-API-Key": SAHMK_KEY}
+    headers_list = [
+        {"X-API-Key": SAHMK_KEY},
+        {"Authorization": f"Bearer {SAHMK_KEY}"},
+        {"api-key": SAHMK_KEY}
+    ]
+
+    endpoints = [
+        f"{SAHMK_API}/companies/",
+        f"{SAHMK_API}/companies",
+        f"{SAHMK_API}/stocks/",
+        f"{SAHMK_API}/symbols/"
+    ]
+
     symbols = []
     seen = set()
 
-    for market in ("TASI", "NOMU"):
-        offset = 0
+    for headers in headers_list:
+        for endpoint in endpoints:
+            for market in ("TASI", "NOMU", None):
+                offset = 0
+                while True:
+                    params = {"limit": 500, "offset": offset}
+                    if market:
+                        params["market"] = market
 
-        while True:
-            data = await get_json(
-                session,
-                f"{SAHMK_API}/companies/",
-                headers=headers,
-                params={
-                    "market": market,
-                    "limit": 500,
-                    "offset": offset
-                }
-            )
+                    data = await get_json(session, endpoint, headers=headers, params=params)
+                    if not data:
+                        break
 
-            if not data:
-                break
+                    if isinstance(data, dict):
+                        rows = (
+                            data.get("results")
+                            or data.get("data")
+                            or data.get("companies")
+                            or data.get("items")
+                            or []
+                        )
+                    elif isinstance(data, list):
+                        rows = data
+                    else:
+                        rows = []
 
-            rows = data.get("results", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            if not rows:
-                break
+                    if not rows:
+                        break
 
-            for item in rows:
-                symbol = str(item.get("symbol", "")).strip()
-                status = str(item.get("status", "")).lower()
-                security_type = str(
-                    item.get("security_type", "")
-                ).lower()
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        symbol = str(
+                            item.get("symbol")
+                            or item.get("ticker")
+                            or item.get("code")
+                            or ""
+                        ).strip()
 
-                if not symbol or symbol in seen:
-                    continue
-                if status and status != "active":
-                    continue
-                if security_type and security_type != "equity":
-                    continue
+                        if not symbol or symbol in seen:
+                            continue
 
-                seen.add(symbol)
-                symbols.append({
-                    "symbol": symbol,
-                    "name": item.get("name_ar") or item.get("name_en") or symbol
-                })
+                        seen.add(symbol)
+                        symbols.append({
+                            "symbol": symbol,
+                            "name": (
+                                item.get("name_ar")
+                                or item.get("name_en")
+                                or item.get("name")
+                                or symbol
+                            )
+                        })
 
-            offset += len(rows)
+                    offset += len(rows)
+                    total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
+                    if len(rows) < 500 or (total and offset >= total):
+                        break
 
-            total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
-            if len(rows) < 500 or (total and offset >= total):
-                break
+            if symbols:
+                log.info("Saudi symbols: %s (via %s)", len(symbols), endpoint)
+                return symbols
 
-    log.info("Saudi symbols: %s", len(symbols))
-    return symbols
+    log.warning("Saudi symbols: 0 — check SAHMK_API_KEY permissions or endpoint")
+    return []
 
 async def get_crypto_symbols(session):
     if not TWELVE_KEY:
