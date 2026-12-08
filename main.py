@@ -25,17 +25,17 @@ except ImportError:
 
 # =========================================================
 # AI PRO MAX V12 — ULTRA HD TRADING TERMINAL
-# US (NO OTC) + TASI/NOMU + ALL CRYPTO (NO BINANCE)
-# TWELVE DATA STRICT RATE LIMITER (8 REQ/MIN)
+# US (NO OTC) + TASI/NOMU (SAHMK ONLY) + CRYPTO (NO BINANCE)
+# LOW API USAGE ACROSS ALL KEYS | TD STRICT 8 RPM
 # =========================================================
 
 APP = "AI PRO MAX"
 VERSION = "V12 ULTRA HD"
 
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "120"))
-BATCH_SIZE = int(os.getenv("BATCH_SIZE", "30"))
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
+BATCH_SIZE = int(os.getenv("BATCH_SIZE", "10"))
 CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "2"))
-WORKERS = int(os.getenv("WORKERS", "12"))
+WORKERS = int(os.getenv("WORKERS", "4"))
 CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
 TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
@@ -69,7 +69,6 @@ TELEGRAM_API = "https://api.telegram.org"
 SAHMK_API = "https://api.sahmk.sa/api/v1"
 SIFTING_API = "https://api.sifting.io"
 TWELVE_API = "https://api.twelvedata.com"
-YAHOO_CHART_API = "https://query1.finance.yahoo.com/v8/finance/chart"
 
 RIYADH_TZ = timezone(timedelta(hours=3))
 
@@ -653,57 +652,6 @@ def bot_details(market):
 # SYMBOL UNIVERSES (NO Z->A SORT | FULL OTC EXCLUSION FOR US)
 # =========================================================
 
-SA_FALLBACK_SYMBOLS = [
-    {"symbol": "2222.SR", "name": "أرامكو السعودية"},
-    {"symbol": "1120.SR", "name": "الراجحي"},
-    {"symbol": "2010.SR", "name": "سابك"},
-    {"symbol": "7010.SR", "name": "STC"},
-    {"symbol": "1180.SR", "name": "الأهلي السعودي"},
-    {"symbol": "2350.SR", "name": "كيان السعودية"},
-    {"symbol": "1211.SR", "name": "معادن"},
-    {"symbol": "2020.SR", "name": "سابك للمغذيات"},
-    {"symbol": "2280.SR", "name": "المراعي"},
-    {"symbol": "2380.SR", "name": "بترو رابغ"},
-    {"symbol": "4200.SR", "name": "الدريس"},
-    {"symbol": "4003.SR", "name": "إكسترا"},
-    {"symbol": "4190.SR", "name": "جرير"},
-    {"symbol": "1150.SR", "name": "الإنماء"},
-    {"symbol": "1010.SR", "name": "الرياض"},
-    {"symbol": "1060.SR", "name": "الأول"},
-    {"symbol": "1080.SR", "name": "العربي"},
-    {"symbol": "1140.SR", "name": "البلاد"},
-    {"symbol": "2050.SR", "name": "صافولا"},
-    {"symbol": "2060.SR", "name": "التصنيع"},
-    {"symbol": "2170.SR", "name": "اللجين"},
-    {"symbol": "2250.SR", "name": "السعودية للإسمنت"},
-    {"symbol": "2310.SR", "name": "سبكيم العالمية"},
-    {"symbol": "2330.SR", "name": "المتقدمة"},
-    {"symbol": "3010.SR", "name": "إسمنت العربية"},
-    {"symbol": "3040.SR", "name": "إسمنت القصيم"},
-    {"symbol": "4001.SR", "name": "أسواق العثيم"},
-    {"symbol": "4030.SR", "name": "البحري"},
-    {"symbol": "4050.SR", "name": "ساسكو"},
-    {"symbol": "4300.SR", "name": "دار الأركان"},
-    {"symbol": "4310.SR", "name": "مدينة المعرفة"},
-    {"symbol": "4320.SR", "name": "الأندلس"},
-    {"symbol": "4330.SR", "name": "الرياض للتعمير"},
-    {"symbol": "4340.SR", "name": "السعودية"},
-    {"symbol": "4342.SR", "name": "الجوف الزراعية"},
-    {"symbol": "6001.SR", "name": "حلواني إخوان"},
-    {"symbol": "6002.SR", "name": "هرفي للأغذية"},
-    {"symbol": "6004.SR", "name": "التموين"},
-    {"symbol": "6010.SR", "name": "نادك"},
-    {"symbol": "6040.SR", "name": "تبوك الزراعية"},
-    {"symbol": "6050.SR", "name": "الأسماك"},
-    {"symbol": "6060.SR", "name": "الشرقية للتنمية"},
-    {"symbol": "7020.SR", "name": "موبايلي"},
-    {"symbol": "7030.SR", "name": "زين السعودية"},
-    {"symbol": "7040.SR", "name": "عذيب للاتصالات"},
-    {"symbol": "8010.SR", "name": "التعاونية"},
-    {"symbol": "8210.SR", "name": "بوبا العربية"},
-    {"symbol": "8230.SR", "name": "تكافل الراجحي"}
-]
-
 def is_otc_us_item(symbol, exchange, mic_code, name):
     s = symbol.upper()
     ex = exchange.upper()
@@ -766,87 +714,90 @@ async def get_us_symbols(session):
     return symbols
 
 async def get_sa_symbols(session):
+    if not SAHMK_KEY:
+        log.warning("SAHMK_API_KEY missing")
+        return []
+
     symbols = []
     seen = set()
 
-    if SAHMK_KEY:
-        headers_list = [
-            {"X-API-Key": SAHMK_KEY},
-            {"Authorization": f"Bearer {SAHMK_KEY}"},
-            {"api-key": SAHMK_KEY}
-        ]
+    headers_list = [
+        {"X-API-Key": SAHMK_KEY},
+        {"Authorization": f"Bearer {SAHMK_KEY}"},
+        {"api-key": SAHMK_KEY}
+    ]
 
-        endpoints = [
-            f"{SAHMK_API}/companies/",
-            f"{SAHMK_API}/companies",
-            f"{SAHMK_API}/stocks/",
-            f"{SAHMK_API}/symbols/"
-        ]
+    endpoints = [
+        f"{SAHMK_API}/companies/",
+        f"{SAHMK_API}/companies",
+        f"{SAHMK_API}/stocks/",
+        f"{SAHMK_API}/symbols/"
+    ]
 
-        for headers in headers_list:
-            for endpoint in endpoints:
-                for market in ("TASI", "NOMU", None):
-                    offset = 0
-                    while True:
-                        params = {"limit": 500, "offset": offset}
-                        if market:
-                            params["market"] = market
+    for headers in headers_list:
+        for endpoint in endpoints:
+            for market in ("TASI", "NOMU", None):
+                offset = 0
+                while True:
+                    params = {"limit": 250, "offset": offset}
+                    if market:
+                        params["market"] = market
 
-                        data = await get_json(session, endpoint, headers=headers, params=params)
-                        if not data:
-                            break
+                    data = await get_json(session, endpoint, headers=headers, params=params)
+                    if not data:
+                        break
 
-                        if isinstance(data, dict):
-                            rows = (
-                                data.get("results")
-                                or data.get("data")
-                                or data.get("companies")
-                                or data.get("items")
-                                or []
+                    if isinstance(data, dict):
+                        rows = (
+                            data.get("results")
+                            or data.get("data")
+                            or data.get("companies")
+                            or data.get("items")
+                            or []
+                        )
+                    elif isinstance(data, list):
+                        rows = data
+                    else:
+                        rows = []
+
+                    if not rows:
+                        break
+
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        symbol = str(
+                            item.get("symbol")
+                            or item.get("ticker")
+                            or item.get("code")
+                            or ""
+                        ).strip()
+
+                        if not symbol or symbol in seen:
+                            continue
+
+                        seen.add(symbol)
+                        symbols.append({
+                            "symbol": symbol,
+                            "name": (
+                                item.get("name_ar")
+                                or item.get("name_en")
+                                or item.get("name")
+                                or symbol
                             )
-                        elif isinstance(data, list):
-                            rows = data
-                        else:
-                            rows = []
+                        })
 
-                        if not rows:
-                            break
+                    offset += len(rows)
+                    total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
+                    if len(rows) < 250 or (total and offset >= total):
+                        break
 
-                        for item in rows:
-                            if not isinstance(item, dict):
-                                continue
-                            symbol = str(
-                                item.get("symbol")
-                                or item.get("ticker")
-                                or item.get("code")
-                                or ""
-                            ).strip()
+            if symbols:
+                log.info("Saudi symbols from SAHMK_API_KEY: %s", len(symbols))
+                return symbols
 
-                            if not symbol or symbol in seen:
-                                continue
-
-                            seen.add(symbol)
-                            symbols.append({
-                                "symbol": symbol,
-                                "name": (
-                                    item.get("name_ar")
-                                    or item.get("name_en")
-                                    or item.get("name")
-                                    or symbol
-                                )
-                            })
-
-                        offset += len(rows)
-                        total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
-                        if len(rows) < 500 or (total and offset >= total):
-                            break
-
-                if symbols:
-                    log.info("Saudi symbols: %s (via %s)", len(symbols), endpoint)
-                    return symbols
-
-    log.info("Saudi symbols: using TASI universe (%s)", len(SA_FALLBACK_SYMBOLS))
-    return list(SA_FALLBACK_SYMBOLS)
+    log.warning("No Saudi symbols returned from SAHMK_API_KEY")
+    return []
 
 async def get_crypto_symbols(session):
     if not TWELVE_KEY:
@@ -907,58 +858,6 @@ def aggregate_bars(bars, factor):
         })
     return merged
 
-async def yahoo_sa_bars(session, symbol, interval):
-    yf_sym = symbol if symbol.upper().endswith(".SR") else f"{symbol}.SR"
-    yf_map = {
-        "3m": ("5m", "5d", 1),
-        "5m": ("5m", "5d", 1),
-        "15m": ("15m", "10d", 1),
-        "1h": ("60m", "1mo", 1),
-        "2h": ("60m", "1mo", 2),
-        "4h": ("60m", "2mo", 4)
-    }
-    yf_interval, yf_range, factor = yf_map.get(interval, ("15m", "10d", 1))
-
-    data = await get_json(
-        session,
-        f"{YAHOO_CHART_API}/{yf_sym}",
-        params={"interval": yf_interval, "range": yf_range}
-    )
-
-    chart = (data or {}).get("chart", {}).get("result", [])
-    if not chart:
-        return []
-
-    res = chart[0]
-    timestamps = res.get("timestamp") or []
-    quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
-
-    opens = quote.get("open") or []
-    highs = quote.get("high") or []
-    lows = quote.get("low") or []
-    closes = quote.get("close") or []
-    volumes = quote.get("volume") or []
-
-    bars = []
-    for i in range(min(len(timestamps), len(closes))):
-        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
-        v = volumes[i] if i < len(volumes) else 0
-        if None in (o, h, l, c):
-            continue
-        try:
-            bars.append({
-                "open": float(o),
-                "high": float(h),
-                "low": float(l),
-                "close": float(c),
-                "volume": float(v or 0),
-                "time": timestamps[i]
-            })
-        except Exception:
-            continue
-
-    return aggregate_bars(bars, factor)
-
 async def us_bars(session, symbol, interval):
     if not SIFTING_KEY:
         return []
@@ -967,7 +866,7 @@ async def us_bars(session, symbol, interval):
     factor = 2 if interval == "2h" else (4 if interval == "4h" else 1)
 
     end = datetime.now(timezone.utc)
-    days = 7 if api_interval in ("3m", "5m", "15m") else 45
+    days = 5 if api_interval in ("3m", "5m", "15m") else 30
 
     data = await get_json(
         session,
@@ -980,7 +879,7 @@ async def us_bars(session, symbol, interval):
             "start": (end - timedelta(days=days)).strftime("%Y-%m-%d"),
             "end": end.strftime("%Y-%m-%d"),
             "interval": api_interval,
-            "limit": 500
+            "limit": 200
         }
     )
 
@@ -1000,47 +899,48 @@ async def us_bars(session, symbol, interval):
     return aggregate_bars(bars, factor)
 
 async def sa_bars(session, symbol, interval):
-    if SAHMK_KEY:
-        interval_map = {
-            "3m": ("1min", 3),
-            "5m": ("5min", 1),
-            "15m": ("15min", 1),
-            "1h": ("60min", 1),
-            "2h": ("60min", 2),
-            "4h": ("60min", 4)
+    if not SAHMK_KEY:
+        return []
+
+    interval_map = {
+        "3m": ("1min", 3),
+        "5m": ("5min", 1),
+        "15m": ("15min", 1),
+        "1h": ("60min", 1),
+        "2h": ("60min", 2),
+        "4h": ("60min", 4)
+    }
+
+    api_interval, factor = interval_map.get(interval, ("15min", 1))
+    days = 7 if api_interval in ("1min", "5min") else 25
+
+    data = await get_json(
+        session,
+        f"{SAHMK_API}/historical/{symbol}/",
+        headers={"X-API-Key": SAHMK_KEY},
+        params={
+            "interval": api_interval,
+            "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
+            "to": datetime.now().strftime("%Y-%m-%d"),
+            "limit": 200
         }
+    )
 
-        api_interval, factor = interval_map.get(interval, ("15min", 1))
-        days = 10 if api_interval in ("1min", "5min") else 35
+    if not data:
+        return []
 
-        data = await get_json(
-            session,
-            f"{SAHMK_API}/historical/{symbol}/",
-            headers={"X-API-Key": SAHMK_KEY},
-            params={
-                "interval": api_interval,
-                "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
-                "to": datetime.now().strftime("%Y-%m-%d"),
-                "limit": 500
-            }
-        )
+    rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    bars = [{
+        "open": float(x["open"]),
+        "high": float(x["high"]),
+        "low": float(x["low"]),
+        "close": float(x["close"]),
+        "volume": float(x["volume"]),
+        "time": x.get("date")
+    } for x in rows
+        if all(k in x for k in ("open", "high", "low", "close", "volume"))]
 
-        if data:
-            rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            bars = [{
-                "open": float(x["open"]),
-                "high": float(x["high"]),
-                "low": float(x["low"]),
-                "close": float(x["close"]),
-                "volume": float(x["volume"]),
-                "time": x.get("date")
-            } for x in rows
-                if all(k in x for k in ("open", "high", "low", "close", "volume"))]
-
-            if bars:
-                return aggregate_bars(bars, factor)
-
-    return await yahoo_sa_bars(session, symbol, interval)
+    return aggregate_bars(bars, factor)
 
 async def crypto_bars(session, symbol, interval):
     if not TWELVE_KEY:
@@ -1059,7 +959,7 @@ async def crypto_bars(session, symbol, interval):
         params={
             "symbol": symbol,
             "interval": api_interval,
-            "outputsize": 120,
+            "outputsize": 100,
             "apikey": TWELVE_KEY
         },
         use_td_limiter=True
@@ -1689,7 +1589,7 @@ async def main():
 
         schedules = {
             "US": "مستمر (جميع الأسهم الأمريكية - بدون OTC)",
-            "TASI": "مستمر (جميع الأسهم السعودي)",
+            "TASI": "مستمر (جميع الأسهم السعودي - من SAHMK_API_KEY)",
             "CRYPTO": f"مستمر (جميع العملات - بدون Binance | حد {TD_RPM_LIMIT}/د)"
         }
 
