@@ -35,6 +35,7 @@ SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "120"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "30"))
 WORKERS = int(os.getenv("WORKERS", "12"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
+SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
 US_MIN_PRICE = 0.12
 TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
@@ -1046,7 +1047,7 @@ def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumula
         liq += 15
 
     liq_score = min(100.0, liq)
-    strong_liquidity = (volume_ratio >= 1.6 and buyer_proxy >= 62 and liq_score >= 65)
+    strong_liquidity = (volume_ratio >= 1.4 and buyer_proxy >= 55 and liq_score >= 55)
     return liq_score, strong_liquidity
 
 def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly, pre_pump):
@@ -1113,7 +1114,7 @@ def analyze(bars, tf="15m"):
     weekly_resistance = max(x["high"] for x in weekly_slice) if weekly_slice else resistance
 
     dist_to_weekly = ((weekly_resistance - price) / weekly_resistance) * 100 if weekly_resistance > 0 else 999
-    near_weekly_breakout = (0 < dist_to_weekly <= 2.5) and (price > previous)
+    near_weekly_breakout = (0 < dist_to_weekly <= 3.0) and (price > previous)
 
     recent_range = (
         max(x["high"] for x in bars[-8:])
@@ -1141,7 +1142,7 @@ def analyze(bars, tf="15m"):
     pre_pump = (
         strong_liquidity
         and price > previous
-        and 0.2 <= change_pct <= 8.0
+        and 0.1 <= change_pct <= 12.0
         and (near_weekly_breakout or accumulation or (current_vwap is not None and price >= current_vwap))
     )
 
@@ -1256,7 +1257,7 @@ def signal_events(market, symbol, tf, result, item_name=""):
     if item_name and old.get("name") and old.get("name") != item_name:
         events.append("تحديث بيانات السهم")
 
-    if result.get("pre_pump") and not old.get("pre_pump", False):
+    if result.get("pre_pump"):
         events.append("🟢 وميض: قبل بمب قوي")
 
     if result.get("strong_liquidity") and not old.get("strong_liquidity", False):
@@ -1376,6 +1377,7 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
 async def scan_one(session, market, item):
     symbol = item["symbol"]
     messages = []
+    best_candidate = None
 
     tf_tasks = []
     for tf in TIMEFRAMES:
@@ -1417,10 +1419,12 @@ async def scan_one(session, market, item):
                 market, symbol, tf, result, item.get("name", symbol)
             )
 
-            if events or hits:
-                messages.append((
-                    item, tf, result, events, hits
-                ))
+            candidate_tuple = (item, tf, result, events, hits)
+            if best_candidate is None or result["score"] > best_candidate[2]["score"]:
+                best_candidate = candidate_tuple
+
+            if events or hits or result.get("pre_pump"):
+                messages.append(candidate_tuple)
 
         except Exception as exc:
             log.exception(
@@ -1428,7 +1432,7 @@ async def scan_one(session, market, item):
                 market, symbol, tf, exc
             )
 
-    return messages
+    return messages, best_candidate
 
 # =========================================================
 # MARKET PROCESSING
@@ -1465,12 +1469,22 @@ async def process_market(session, market, symbols):
     )
 
     reports = []
+    candidates = []
 
-    for result in results:
-        if isinstance(result, list):
-            reports.extend(result)
-        elif isinstance(result, Exception):
-            log.error("Batch error: %s", result)
+    for res in results:
+        if isinstance(res, tuple):
+            msgs, best = res
+            reports.extend(msgs)
+            if best:
+                candidates.append(best)
+        elif isinstance(res, Exception):
+            log.error("Batch error: %s", res)
+
+    if not reports and SEND_TOP_ON_EMPTY and candidates:
+        candidates.sort(key=lambda x: (x[2]["score"], x[2]["liquidity_score"]), reverse=True)
+        top_item, top_tf, top_res, top_ev, top_hits = candidates[0]
+        top_events = list(top_ev) if top_ev else ["أعلى تقييم وسيولة في الدفعة"]
+        reports.append((top_item, top_tf, top_res, top_events, top_hits))
 
     set_cursor(
         market,
@@ -1547,7 +1561,9 @@ async def main():
 
         while True:
             try:
-                if time.time() - last_refresh >= 21600 or not all(universes.values()):
+                should_refresh = (last_refresh == 0) or (time.time() - last_refresh >= 21600)
+
+                if should_refresh:
                     log.info("Refreshing market symbols")
 
                     us, sa, crypto = await asyncio.gather(
