@@ -7,6 +7,7 @@ import asyncio
 import logging
 import sqlite3
 import urllib.request
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -25,7 +26,7 @@ except ImportError:
 # =========================================================
 # AI PRO MAX V12 — ULTRA HD TRADING TERMINAL
 # US (NO OTC) + TASI/NOMU + ALL CRYPTO (NO BINANCE)
-# NATURAL SOURCE ORDER (NO Z->A SORT) | FAST SCAN
+# TWELVE DATA STRICT RATE LIMITER (8 REQ/MIN)
 # =========================================================
 
 APP = "AI PRO MAX"
@@ -33,12 +34,16 @@ VERSION = "V12 ULTRA HD"
 
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "120"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "30"))
+CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "2"))
 WORKERS = int(os.getenv("WORKERS", "12"))
+CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
+TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
 US_MIN_PRICE = 0.12
 TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
+CRYPTO_TIMEFRAMES = ["15m", "1h", "4h"]
 
 # المفاتيح الموجودة كما هي
 SIFTING_KEY = os.getenv("SIFTING_API_KEY", "")
@@ -82,6 +87,37 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s"
 )
 log = logging.getLogger("AIPROMAX")
+
+# =========================================================
+# TWELVE DATA STRICT RATE LIMITER (MAX 8 REQUESTS / 60s)
+# =========================================================
+
+class TwelveDataRateLimiter:
+    def __init__(self, max_calls=8, period=60.0):
+        self.max_calls = max(1, max_calls)
+        self.period = period
+        self.calls = deque()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self):
+        async with self._lock:
+            now = time.monotonic()
+            while self.calls and (now - self.calls[0]) >= self.period:
+                self.calls.popleft()
+
+            if len(self.calls) >= self.max_calls:
+                wait_for = self.period - (now - self.calls[0]) + 0.25
+                if wait_for > 0:
+                    log.info("TwelveData rate guard: waiting %.1fs (limit %s/min)", wait_for, self.max_calls)
+                    await asyncio.sleep(wait_for)
+
+            now_after = time.monotonic()
+            while self.calls and (now_after - self.calls[0]) >= self.period:
+                self.calls.popleft()
+
+            self.calls.append(now_after)
+
+td_limiter = TwelveDataRateLimiter(max_calls=TD_RPM_LIMIT, period=60.0)
 
 # =========================================================
 # DATABASE
@@ -503,13 +539,16 @@ DEFAULT_HEADERS = {
     "Accept": "application/json,text/plain,*/*"
 }
 
-async def get_json(session, url, headers=None, params=None, retries=2):
+async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False):
     merged_headers = dict(DEFAULT_HEADERS)
     if headers:
         merged_headers.update(headers)
 
     for attempt in range(retries):
         try:
+            if use_td_limiter:
+                await td_limiter.acquire()
+
             async with session.get(
                 url,
                 headers=merged_headers,
@@ -518,7 +557,7 @@ async def get_json(session, url, headers=None, params=None, retries=2):
             ) as response:
 
                 if response.status == 429:
-                    await asyncio.sleep(1.5 * (attempt + 1))
+                    await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
 
                 if response.status >= 500:
@@ -675,7 +714,6 @@ def is_otc_us_item(symbol, exchange, mic_code, name):
         return True
     if "OVER THE COUNTER" in nm or "OTC MARKETS" in nm:
         return True
-    # استبعاد رموز OTC ذات اللاحقة الخماسية المنتهية بـ F أو Y
     if len(s) == 5 and s.endswith(("F", "Y")):
         return True
     return False
@@ -688,7 +726,8 @@ async def get_us_symbols(session):
     data = await get_json(
         session,
         f"{TWELVE_API}/stocks",
-        params={"apikey": TWELVE_KEY, "format": "JSON"}
+        params={"apikey": TWELVE_KEY, "format": "JSON"},
+        use_td_limiter=True
     )
 
     if not data:
@@ -700,7 +739,6 @@ async def get_us_symbols(session):
     symbols = []
     seen = set()
 
-    # الحفاظ على ترتيب المصدر الأصلي بدون أي فرز من Z إلى A
     for item in rows:
         symbol = str(item.get("symbol", "")).strip().upper()
         exchange = str(item.get("exchange", "")).strip().upper()
@@ -817,14 +855,14 @@ async def get_crypto_symbols(session):
     data = await get_json(
         session,
         f"{TWELVE_API}/cryptocurrencies",
-        params={"apikey": TWELVE_KEY, "format": "JSON"}
+        params={"apikey": TWELVE_KEY, "format": "JSON"},
+        use_td_limiter=True
     )
 
     rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
     symbols = []
     seen = set()
 
-    # الحفاظ على ترتيب المصدر الأصلي بدون أي فرز من Z إلى A
     for item in rows:
         sym = str(item.get("symbol", "")).strip().upper()
         if not sym or sym in seen:
@@ -1009,14 +1047,11 @@ async def crypto_bars(session, symbol, interval):
         return []
 
     td_interval_map = {
-        "3m": ("5min", 1),
-        "5m": ("5min", 1),
         "15m": ("15min", 1),
         "1h": ("1h", 1),
-        "2h": ("1h", 2),
         "4h": ("4h", 1)
     }
-    api_interval, factor = td_interval_map.get(interval, ("15min", 1))
+    api_interval, factor = td_interval_map.get(interval, ("1h", 1))
 
     data = await get_json(
         session,
@@ -1024,9 +1059,10 @@ async def crypto_bars(session, symbol, interval):
         params={
             "symbol": symbol,
             "interval": api_interval,
-            "outputsize": 250,
+            "outputsize": 120,
             "apikey": TWELVE_KEY
-        }
+        },
+        use_td_limiter=True
     )
 
     values = data.get("values", []) if isinstance(data, dict) else []
@@ -1499,8 +1535,10 @@ async def scan_one(session, market, item):
     messages = []
     best_candidate = None
 
+    tfs = CRYPTO_TIMEFRAMES if market == "CRYPTO" else TIMEFRAMES
+
     tf_tasks = []
-    for tf in TIMEFRAMES:
+    for tf in tfs:
         if market == "US":
             tf_tasks.append((tf, us_bars(session, symbol, tf)))
         elif market == "TASI":
@@ -1567,17 +1605,20 @@ async def process_market(session, market, symbols):
         log.warning("%s universe empty", market)
         return
 
+    batch_len = CRYPTO_BATCH_SIZE if market == "CRYPTO" else BATCH_SIZE
+    workers_num = CRYPTO_WORKERS if market == "CRYPTO" else WORKERS
+
     start = get_cursor(market)
-    end = min(start + BATCH_SIZE, len(symbols))
+    end = min(start + batch_len, len(symbols))
 
     batch = symbols[start:end]
 
     if not batch:
         start = 0
-        end = min(BATCH_SIZE, len(symbols))
+        end = min(batch_len, len(symbols))
         batch = symbols[start:end]
 
-    semaphore = asyncio.Semaphore(WORKERS)
+    semaphore = asyncio.Semaphore(workers_num)
 
     async def limited(item):
         async with semaphore:
@@ -1591,7 +1632,6 @@ async def process_market(session, market, symbols):
     reports = []
     first_candidate = None
 
-    # الاحتفاظ بترتيب القائمة الأصلي بدون أي فرز من Z إلى A
     for res in results:
         if isinstance(res, tuple):
             msgs, best = res
@@ -1650,7 +1690,7 @@ async def main():
         schedules = {
             "US": "مستمر (جميع الأسهم الأمريكية - بدون OTC)",
             "TASI": "مستمر (جميع الأسهم السعودي)",
-            "CRYPTO": "مستمر (جميع العملات - بدون Binance)"
+            "CRYPTO": f"مستمر (جميع العملات - بدون Binance | حد {TD_RPM_LIMIT}/د)"
         }
 
         for market in ("US", "TASI", "CRYPTO"):
@@ -1663,7 +1703,7 @@ async def main():
                 f"AI PRO MAX V12 ULTRA HD\n"
                 f"تم تشغيل بوت {market}\n"
                 f"نظام الفحص: {schedules[market]}\n"
-                f"الفواصل: {' | '.join(TIMEFRAMES)}\n"
+                f"الفواصل: {' | '.join(CRYPTO_TIMEFRAMES if market == 'CRYPTO' else TIMEFRAMES)}\n"
                 f"دورة الفحص: {SCAN_SECONDS} ثانية\n"
                 f"لوحات التداول: صور عالية الدقة\n"
                 f"تقييم الأفضلية: 10 إلى 100\n"
