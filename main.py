@@ -1,5 +1,6 @@
 import os
 import io
+import sys
 import json
 import time
 import asyncio
@@ -23,16 +24,16 @@ except ImportError:
 
 # =========================================================
 # AI PRO MAX V12 — ULTRA HD TRADING TERMINAL
-# US (24/7) + TASI/NOMU (24/5) + ALL CRYPTO (NO BINANCE)
-# IMAGE ALERTS | 20 TARGETS | SCORE 10-100 | WEEKLY BREAKOUT
+# US + TASI/NOMU + ALL CRYPTO (NO BINANCE)
+# FAST SCAN | STRONG LIQUIDITY | PRE-PUMP RADAR
 # =========================================================
 
 APP = "AI PRO MAX"
 VERSION = "V12 ULTRA HD"
 
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "300"))
-BATCH_SIZE = int(os.getenv("BATCH_SIZE", "20"))
-WORKERS = int(os.getenv("WORKERS", "4"))
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "120"))
+BATCH_SIZE = int(os.getenv("BATCH_SIZE", "30"))
+WORKERS = int(os.getenv("WORKERS", "12"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 
 US_MIN_PRICE = 0.12
@@ -75,6 +76,7 @@ NOTO_BOLD_URL = (
 
 logging.basicConfig(
     level=logging.INFO,
+    stream=sys.stdout,
     format="%(asctime)s | %(levelname)s | %(message)s"
 )
 log = logging.getLogger("AIPROMAX")
@@ -116,6 +118,14 @@ def db():
         CREATE TABLE IF NOT EXISTS cursors (
             market TEXT PRIMARY KEY,
             position INTEGER DEFAULT 0
+        )
+    """)
+
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS universes (
+            market TEXT PRIMARY KEY,
+            symbols_json TEXT,
+            updated REAL
         )
     """)
 
@@ -166,17 +176,38 @@ def set_cursor(market, position):
     con.commit()
     con.close()
 
+def save_universe(market, symbols):
+    if not symbols:
+        return
+    con = db()
+    con.execute("""
+        INSERT INTO universes VALUES(?,?,?)
+        ON CONFLICT(market)
+        DO UPDATE SET symbols_json=excluded.symbols_json, updated=excluded.updated
+    """, (market, json.dumps(symbols), time.time()))
+    con.commit()
+    con.close()
+
+def load_universe(market):
+    con = db()
+    row = con.execute(
+        "SELECT symbols_json FROM universes WHERE market=?", (market,)
+    ).fetchone()
+    con.close()
+    if not row:
+        return []
+    try:
+        data = json.loads(row[0])
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
 # =========================================================
-# MARKET SCHEDULE (US 24/7 | TASI 24/5 | CRYPTO OPEN)
+# MARKET SCHEDULE (ALWAYS ACTIVE)
 # =========================================================
 
 def is_market_open(market):
-    if market in ("US", "CRYPTO"):
-        return True
-    if market == "TASI":
-        now_sa = datetime.now(RIYADH_TZ)
-        return now_sa.weekday() in (6, 0, 1, 2, 3)
-    return False
+    return market in ("US", "TASI", "CRYPTO")
 
 # =========================================================
 # FONT AND IMAGE DESIGN
@@ -275,6 +306,8 @@ def create_dashboard(market, item, tf, result, events, hits):
     is_up = result["change"] > 0
     is_down = result["change"] < 0
     score = result["score"]
+    is_pre_pump = result.get("pre_pump", False)
+    strong_liq = result.get("strong_liquidity", False)
 
     white = "#F7FAFF"
     green = "#18E082"
@@ -291,9 +324,9 @@ def create_dashboard(market, item, tf, result, events, hits):
     gold = "#FFD15C"
     gold_soft = "#2E2510"
 
-    accent_main = green if is_up else (red if is_down else gold)
-    accent_bg = green_soft if is_up else (red_soft if is_down else "#2C2512")
-    accent_border = green_border if is_up else (red_border if is_down else gold)
+    accent_main = green if (is_up or is_pre_pump) else (red if is_down else gold)
+    accent_bg = green_soft if (is_up or is_pre_pump) else (red_soft if is_down else "#2C2512")
+    accent_border = green_border if (is_up or is_pre_pump) else (red_border if is_down else gold)
 
     score_color = green if score >= 75 else (gold if score >= 45 else muted)
     score_bg = green_soft if score >= 75 else (gold_soft if score >= 45 else navy_card)
@@ -341,19 +374,23 @@ def create_dashboard(market, item, tf, result, events, hits):
     draw.text((WIDTH // 2, 515), price_text, font=price_font, fill=accent_main, anchor="mm")
 
     active_alerts = []
+    if is_pre_pump:
+        active_alerts.append("وميض: قبل بمب قوي")
+    if strong_liq:
+        active_alerts.append("سيولة قوية")
     if hits:
         hit_nums = ", ".join(f"#{n}" for n, _ in hits)
         active_alerts.append(f"تحقق هدف {hit_nums}")
     active_alerts.extend(events)
 
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {result['weekly_resistance']:.4f}"
-    banner_color = green if (result["near_weekly_breakout"] or hits or events) else gold
+    banner_color = green if (is_pre_pump or strong_liq or result["near_weekly_breakout"] or hits or events) else gold
 
     draw.rounded_rectangle(
         (95, 625, WIDTH - 95, 715),
         radius=18,
-        fill=green_soft if result["near_weekly_breakout"] else navy_card,
-        outline=green_border if result["near_weekly_breakout"] else navy_border,
+        fill=green_soft if (is_pre_pump or result["near_weekly_breakout"]) else navy_card,
+        outline=green_border if (is_pre_pump or result["near_weekly_breakout"]) else navy_border,
         width=2
     )
     draw_rtl(draw, (WIDTH // 2, 670), alert_banner, data_font, banner_color, anchor="mm")
@@ -372,7 +409,7 @@ def create_dashboard(market, item, tf, result, events, hits):
     panel_box(50, 845, WIDTH - 50, 1445, fill=navy_panel, outline=navy_border, width=3)
     draw_rtl(draw, (WIDTH - 95, 875), "بيانات السيولة والمؤشرات", section_font, gold, anchor="ra")
 
-    acc_text = "موجود" if result["accumulation"] else "غير ظاهر"
+    liq_text = f"قوية ({result.get('liquidity_score', 0):.0f}%)" if strong_liq else f"متوسطة ({result.get('liquidity_score', 0):.0f}%)"
 
     metrics = [
         ("الفوليوم", f"{result['volume']:,.0f}", white, False),
@@ -380,7 +417,7 @@ def create_dashboard(market, item, tf, result, events, hits):
         ("RSI", f"{result['rsi']:.2f}" if result["rsi"] is not None else "--", green if (result["rsi"] and result["rsi"] >= 20) else white, False),
         ("VWAP", f"{result['vwap']:.4f}" if result["vwap"] is not None else "--", white, False),
         ("قوة المشترين", f"{result['buyer_proxy']:.1f}%", green if result["buyer_proxy"] >= 50 else red, False),
-        ("التجميع", acc_text, green if result["accumulation"] else muted, True)
+        ("السيولة", liq_text, green if strong_liq else muted, True)
     ]
 
     col_widths = 730
@@ -465,22 +502,22 @@ def create_dashboard(market, item, tf, result, events, hits):
 # HTTP
 # =========================================================
 
-async def get_json(session, url, headers=None, params=None, retries=3):
+async def get_json(session, url, headers=None, params=None, retries=2):
     for attempt in range(retries):
         try:
             async with session.get(
                 url,
                 headers=headers,
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=25)
+                timeout=aiohttp.ClientTimeout(total=12)
             ) as response:
 
                 if response.status == 429:
-                    await asyncio.sleep(3 * (attempt + 1))
+                    await asyncio.sleep(1.5 * (attempt + 1))
                     continue
 
                 if response.status >= 500:
-                    await asyncio.sleep(2 * (attempt + 1))
+                    await asyncio.sleep(1.0 * (attempt + 1))
                     continue
 
                 if response.status >= 400:
@@ -492,7 +529,7 @@ async def get_json(session, url, headers=None, params=None, retries=3):
 
         except Exception as exc:
             log.warning("HTTP error (%s): %s", url, exc)
-            await asyncio.sleep(2 * (attempt + 1))
+            await asyncio.sleep(0.8 * (attempt + 1))
 
     return None
 
@@ -512,7 +549,7 @@ async def telegram_text(session, token, chat, message):
                     "text": message[start:start + 3900],
                     "disable_web_page_preview": True
                 },
-                timeout=aiohttp.ClientTimeout(total=25)
+                timeout=aiohttp.ClientTimeout(total=20)
             ) as response:
 
                 data = await response.json(content_type=None)
@@ -548,7 +585,7 @@ async def telegram_photo(session, token, chat, photo, caption):
         async with session.post(
             url,
             data=form,
-            timeout=aiohttp.ClientTimeout(total=45)
+            timeout=aiohttp.ClientTimeout(total=30)
         ) as response:
 
             data = await response.json(content_type=None)
@@ -892,7 +929,7 @@ async def crypto_bars(session, symbol, interval):
     return aggregate_bars(bars, factor)
 
 # =========================================================
-# TECHNICAL ANALYSIS & SCORE (10 - 100)
+# TECHNICAL ANALYSIS, LIQUIDITY & PRE-PUMP (10 - 100)
 # =========================================================
 
 def ema(values, period):
@@ -983,7 +1020,36 @@ def weekly_candles_count(tf):
         "4h": 42
     }.get(tf, 60)
 
-def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly):
+def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumulation):
+    liq = 0.0
+
+    if volume_ratio >= 3.0:
+        liq += 40
+    elif volume_ratio >= 2.0:
+        liq += 32
+    elif volume_ratio >= 1.5:
+        liq += 24
+    elif volume_ratio >= 1.15:
+        liq += 15
+
+    if buyer_proxy >= 80:
+        liq += 30
+    elif buyer_proxy >= 65:
+        liq += 22
+    elif buyer_proxy >= 50:
+        liq += 12
+
+    if current_vwap and price >= current_vwap:
+        liq += 15
+
+    if accumulation:
+        liq += 15
+
+    liq_score = min(100.0, liq)
+    strong_liquidity = (volume_ratio >= 1.6 and buyer_proxy >= 62 and liq_score >= 65)
+    return liq_score, strong_liquidity
+
+def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly, pre_pump):
     score = 10
 
     if volume_ratio >= 2.5:
@@ -1012,6 +1078,8 @@ def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_
         score += 7
     if near_weekly:
         score += 8
+    if pre_pump:
+        score += 10
 
     if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 60):
         score += 5
@@ -1064,15 +1132,28 @@ def analyze(bars, tf="15m"):
         (bars[-1]["close"] - bars[-1]["low"]) / candle_range
     ) * 100
 
+    liquidity_score, strong_liquidity = calculate_liquidity(
+        price, volume_ratio, buyer_proxy, current_vwap, accumulation
+    )
+
+    change_pct = ((price / previous) - 1) * 100 if previous else 0
+
+    pre_pump = (
+        strong_liquidity
+        and price > previous
+        and 0.2 <= change_pct <= 8.0
+        and (near_weekly_breakout or accumulation or (current_vwap is not None and price >= current_vwap))
+    )
+
     score = calculate_score(
         price, current_rsi, current_vwap, emas,
-        volume_ratio, buyer_proxy, accumulation, near_weekly_breakout
+        volume_ratio, buyer_proxy, accumulation, near_weekly_breakout, pre_pump
     )
 
     return {
         "price": price,
         "previous": previous,
-        "change": ((price / previous) - 1) * 100 if previous else 0,
+        "change": change_pct,
         "rsi": current_rsi,
         "atr": current_atr,
         "vwap": current_vwap,
@@ -1084,6 +1165,9 @@ def analyze(bars, tf="15m"):
         "weekly_resistance": weekly_resistance,
         "near_weekly_breakout": near_weekly_breakout,
         "accumulation": accumulation,
+        "liquidity_score": liquidity_score,
+        "strong_liquidity": strong_liquidity,
+        "pre_pump": pre_pump,
         "buyer_proxy": buyer_proxy,
         "score": score
     }
@@ -1164,11 +1248,19 @@ def signal_events(market, symbol, tf, result, item_name=""):
             "volume_ratio": 0,
             "accumulation": False,
             "near_weekly_breakout": False,
+            "strong_liquidity": False,
+            "pre_pump": False,
             "name": item_name
         }
 
     if item_name and old.get("name") and old.get("name") != item_name:
         events.append("تحديث بيانات السهم")
+
+    if result.get("pre_pump") and not old.get("pre_pump", False):
+        events.append("🟢 وميض: قبل بمب قوي")
+
+    if result.get("strong_liquidity") and not old.get("strong_liquidity", False):
+        events.append(f"سيولة قوية ({result.get('liquidity_score', 0):.0f}%)")
 
     if result["near_weekly_breakout"] and not old.get("near_weekly_breakout", False):
         events.append("🟢 قبل اختراق مقاومة أسبوعية")
@@ -1227,6 +1319,8 @@ def signal_events(market, symbol, tf, result, item_name=""):
         "volume_ratio": result["volume_ratio"],
         "accumulation": result["accumulation"],
         "near_weekly_breakout": result["near_weekly_breakout"],
+        "strong_liquidity": result.get("strong_liquidity", False),
+        "pre_pump": result.get("pre_pump", False),
         "name": item_name
     })
 
@@ -1243,6 +1337,8 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
         log.error("%s: Telegram credentials missing", market)
         return False
 
+    pre_pump_line = "🟢 وميض: تنبيه قبل بمب قوي — سيولة قوية\n" if result.get("pre_pump") else ""
+    liq_line = f"السيولة: {'قوية' if result.get('strong_liquidity') else 'نشطة'} ({result.get('liquidity_score', 0):.0f}%) | الحجم: {result['volume_ratio']:.2f}x\n"
     weekly_line = "🟢 تنبيه: قبل اختراق مقاومة أسبوعية\n" if result["near_weekly_breakout"] else ""
     events_line = f"الإشارات: {' | '.join(events)}\n" if events else ""
     hits_line = f"الأهداف المحققة: {', '.join(f'هدف {n}' for n, _ in hits)}\n" if hits else ""
@@ -1251,6 +1347,8 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
         f"AI PRO MAX V12 | {market}\n"
         f"{item['symbol']} | الفاصل: {tf}\n"
         f"⭐ تقييم الأفضلية: {result['score']} / 100\n"
+        f"{pre_pump_line}"
+        f"{liq_line}"
         f"{weekly_line}"
         f"السعر: {result['price']:.6f} ({result['change']:+.2f}%)\n"
         f"المقاومة الأسبوعية: {result['weekly_resistance']:.6f}\n"
@@ -1279,16 +1377,23 @@ async def scan_one(session, market, item):
     symbol = item["symbol"]
     messages = []
 
+    tf_tasks = []
     for tf in TIMEFRAMES:
-        try:
-            if market == "US":
-                bars = await us_bars(session, symbol, tf)
-            elif market == "TASI":
-                bars = await sa_bars(session, symbol, tf)
-            else:
-                bars = await crypto_bars(session, symbol, tf)
+        if market == "US":
+            tf_tasks.append((tf, us_bars(session, symbol, tf)))
+        elif market == "TASI":
+            tf_tasks.append((tf, sa_bars(session, symbol, tf)))
+        else:
+            tf_tasks.append((tf, crypto_bars(session, symbol, tf)))
 
-            if len(bars) < 30:
+    bars_results = await asyncio.gather(
+        *(coro for _, coro in tf_tasks),
+        return_exceptions=True
+    )
+
+    for (tf, _), bars in zip(tf_tasks, bars_results):
+        try:
+            if isinstance(bars, Exception) or not bars or len(bars) < 30:
                 continue
 
             result = analyze(bars, tf)
@@ -1382,7 +1487,7 @@ async def process_market(session, market, symbols):
         if success:
             sent += 1
 
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.15)
 
     log.info(
         "%s scanned %s/%s | reports=%s | sent=%s",
@@ -1397,11 +1502,11 @@ async def main():
     db()
 
     connector = aiohttp.TCPConnector(
-        limit=WORKERS + 10,
+        limit=WORKERS * 4 + 10,
         ttl_dns_cache=300
     )
 
-    timeout = aiohttp.ClientTimeout(total=45)
+    timeout = aiohttp.ClientTimeout(total=30)
 
     async with aiohttp.ClientSession(
         connector=connector,
@@ -1409,9 +1514,9 @@ async def main():
     ) as session:
 
         schedules = {
-            "US": "24/7",
-            "TASI": "24/5",
-            "CRYPTO": "مفتوح (جميع العملات - بدون Binance)"
+            "US": "مستمر (الأسهم الأمريكية)",
+            "TASI": "مستمر (السوق السعودي)",
+            "CRYPTO": "مستمر (جميع العملات - بدون Binance)"
         }
 
         for market in ("US", "TASI", "CRYPTO"):
@@ -1433,16 +1538,16 @@ async def main():
             )
 
         universes = {
-            "US": [],
-            "TASI": [],
-            "CRYPTO": []
+            "US": load_universe("US"),
+            "TASI": load_universe("TASI"),
+            "CRYPTO": load_universe("CRYPTO")
         }
 
         last_refresh = 0
 
         while True:
             try:
-                if time.time() - last_refresh >= 21600:
+                if time.time() - last_refresh >= 21600 or not all(universes.values()):
                     log.info("Refreshing market symbols")
 
                     us, sa, crypto = await asyncio.gather(
@@ -1453,12 +1558,15 @@ async def main():
 
                     if us:
                         universes["US"] = us
+                        save_universe("US", us)
 
                     if sa:
                         universes["TASI"] = sa
+                        save_universe("TASI", sa)
 
                     if crypto:
                         universes["CRYPTO"] = crypto
+                        save_universe("CRYPTO", crypto)
 
                     last_refresh = time.time()
 
@@ -1474,12 +1582,12 @@ async def main():
                             f"الفحص المستمر فعال"
                         )
 
-                for market in ("US", "TASI", "CRYPTO"):
-                    await process_market(
-                        session,
-                        market,
-                        universes[market]
-                    )
+                await asyncio.gather(
+                    process_market(session, "US", universes["US"]),
+                    process_market(session, "TASI", universes["TASI"]),
+                    process_market(session, "CRYPTO", universes["CRYPTO"]),
+                    return_exceptions=True
+                )
 
                 log.info(
                     "Next scan in %s seconds",
@@ -1493,7 +1601,7 @@ async def main():
 
             except Exception:
                 log.exception("MAIN LOOP ERROR")
-                await asyncio.sleep(15)
+                await asyncio.sleep(5)
 
 if __name__ == "__main__":
     try:
