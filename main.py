@@ -24,8 +24,8 @@ except ImportError:
 
 # =========================================================
 # AI PRO MAX V12 — ULTRA HD TRADING TERMINAL
-# US + TASI/NOMU + ALL CRYPTO (NO BINANCE)
-# FAST SCAN | STRONG LIQUIDITY | PRE-PUMP RADAR
+# US (NO OTC) + TASI/NOMU + ALL CRYPTO (NO BINANCE)
+# NATURAL SOURCE ORDER (NO Z->A SORT) | FAST SCAN
 # =========================================================
 
 APP = "AI PRO MAX"
@@ -40,7 +40,7 @@ SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true",
 US_MIN_PRICE = 0.12
 TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
 
-# المفاتيح الموجودة فقط (بدون إضافة أي مفتاح خارجي)
+# المفاتيح الموجودة كما هي
 SIFTING_KEY = os.getenv("SIFTING_API_KEY", "")
 SAHMK_KEY = os.getenv("SAHMK_API_KEY", "")
 TWELVE_KEY = os.getenv("TWELVEDATA_API_KEY", "")
@@ -353,12 +353,10 @@ def create_dashboard(market, item, tf, result, events, hits):
             width=width
         )
 
-    # 1) العنوان العلوي
     panel_box(50, 35, WIDTH - 50, 205, fill=navy_header, outline=accent_border, width=4)
     draw.text((WIDTH - 95, 120), "AI PRO MAX", font=title_font, fill=white, anchor="rm")
     draw_rtl(draw, (95, 120), f"{market_name} | {tf}", badge_font, accent_main, anchor="lm")
 
-    # 2) اسم السهم والسعر الرئيسي والتقييم
     panel_box(50, 225, WIDTH - 50, 825, fill=navy_panel, outline=accent_border, width=4)
 
     symbol = str(item["symbol"])
@@ -407,7 +405,6 @@ def create_dashboard(market, item, tf, result, events, hits):
         anchor="la"
     )
 
-    # 3) بيانات السيولة والمؤشرات
     panel_box(50, 845, WIDTH - 50, 1445, fill=navy_panel, outline=navy_border, width=3)
     draw_rtl(draw, (WIDTH - 95, 875), "بيانات السيولة والمؤشرات", section_font, gold, anchor="ra")
 
@@ -443,7 +440,6 @@ def create_dashboard(market, item, tf, result, events, hits):
         else:
             draw.text(((box_x1 + box_x2) // 2, box_y1 + 142), str(val_str), font=data_font, fill=val_color, anchor="mm")
 
-    # 4) الدعم والمقاومة والمتوسطات EMA
     panel_box(50, 1465, WIDTH - 50, 1825, fill=navy_panel, outline=navy_border, width=3)
     draw_rtl(draw, (WIDTH - 95, 1490), "الدعم والمقاومة و EMA", section_font, gold, anchor="ra")
 
@@ -457,7 +453,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     ema_summary = "  |  ".join(ema_items) if ema_items else "EMA: --"
     draw.text((WIDTH // 2, 1755), ema_summary, font=data_font, fill=white, anchor="mm")
 
-    # 5) الأهداف العشرون 1 - 20
     panel_box(50, 1845, WIDTH - 50, 2855, fill=navy_panel, outline=navy_border, width=3)
     draw_rtl(draw, (WIDTH - 95, 1872), "الأهداف العشرون (1 - 20)", section_font, gold, anchor="ra")
 
@@ -488,7 +483,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     else:
         draw_rtl(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", data_font, muted, anchor="ra")
 
-    # 6) التذييل السفلي
     draw.line((65, 2875, WIDTH - 65, 2875), fill=navy_border, width=3)
     draw.text((WIDTH - 95, 2925), "AI PRO MAX V12 ULTRA HD", font=footer_font, fill=accent_main, anchor="rm")
     draw.text((95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), font=footer_font, fill=muted, anchor="lm")
@@ -617,7 +611,7 @@ def bot_details(market):
     return CRYPTO_BOT, CRYPTO_CHAT
 
 # =========================================================
-# SYMBOL UNIVERSES
+# SYMBOL UNIVERSES (NO Z->A SORT | FULL OTC EXCLUSION FOR US)
 # =========================================================
 
 SA_FALLBACK_SYMBOLS = [
@@ -671,6 +665,21 @@ SA_FALLBACK_SYMBOLS = [
     {"symbol": "8230.SR", "name": "تكافل الراجحي"}
 ]
 
+def is_otc_us_item(symbol, exchange, mic_code, name):
+    s = symbol.upper()
+    ex = exchange.upper()
+    mic = mic_code.upper()
+    nm = name.upper()
+
+    if "OTC" in ex or "OTC" in mic or "PINK" in ex or "QB" in ex or "QX" in ex:
+        return True
+    if "OVER THE COUNTER" in nm or "OTC MARKETS" in nm:
+        return True
+    # استبعاد رموز OTC ذات اللاحقة الخماسية المنتهية بـ F أو Y
+    if len(s) == 5 and s.endswith(("F", "Y")):
+        return True
+    return False
+
 async def get_us_symbols(session):
     if not TWELVE_KEY:
         log.error("TWELVEDATA_API_KEY missing")
@@ -691,11 +700,14 @@ async def get_us_symbols(session):
     symbols = []
     seen = set()
 
+    # الحفاظ على ترتيب المصدر الأصلي بدون أي فرز من Z إلى A
     for item in rows:
         symbol = str(item.get("symbol", "")).strip().upper()
         exchange = str(item.get("exchange", "")).strip().upper()
+        mic_code = str(item.get("mic_code", "")).strip().upper()
         country = str(item.get("country", "")).strip().lower()
         currency = str(item.get("currency", "")).strip().upper()
+        name = str(item.get("name", symbol)).strip()
 
         if not symbol or symbol in seen:
             continue
@@ -703,14 +715,16 @@ async def get_us_symbols(session):
             continue
         if currency != "USD" or exchange not in allowed:
             continue
+        if is_otc_us_item(symbol, exchange, mic_code, name):
+            continue
 
         seen.add(symbol)
         symbols.append({
             "symbol": symbol,
-            "name": item.get("name", symbol)
+            "name": name or symbol
         })
 
-    log.info("US symbols: %s", len(symbols))
+    log.info("US symbols (no OTC, natural order): %s", len(symbols))
     return symbols
 
 async def get_sa_symbols(session):
@@ -793,7 +807,7 @@ async def get_sa_symbols(session):
                     log.info("Saudi symbols: %s (via %s)", len(symbols), endpoint)
                     return symbols
 
-    log.info("Saudi symbols: using built-in TASI universe (%s)", len(SA_FALLBACK_SYMBOLS))
+    log.info("Saudi symbols: using TASI universe (%s)", len(SA_FALLBACK_SYMBOLS))
     return list(SA_FALLBACK_SYMBOLS)
 
 async def get_crypto_symbols(session):
@@ -810,6 +824,7 @@ async def get_crypto_symbols(session):
     symbols = []
     seen = set()
 
+    # الحفاظ على ترتيب المصدر الأصلي بدون أي فرز من Z إلى A
     for item in rows:
         sym = str(item.get("symbol", "")).strip().upper()
         if not sym or sym in seen:
@@ -828,7 +843,7 @@ async def get_crypto_symbols(session):
             "name": item.get("name") or sym
         })
 
-    log.info("All crypto symbols (no Binance): %s", len(symbols))
+    log.info("All crypto symbols (no Binance, natural order): %s", len(symbols))
     return symbols
 
 # =========================================================
@@ -1540,7 +1555,7 @@ async def scan_one(session, market, item):
     return messages, best_candidate
 
 # =========================================================
-# MARKET PROCESSING
+# MARKET PROCESSING (PRESERVING NATURAL ORDER)
 # =========================================================
 
 async def process_market(session, market, symbols):
@@ -1574,22 +1589,22 @@ async def process_market(session, market, symbols):
     )
 
     reports = []
-    candidates = []
+    first_candidate = None
 
+    # الاحتفاظ بترتيب القائمة الأصلي بدون أي فرز من Z إلى A
     for res in results:
         if isinstance(res, tuple):
             msgs, best = res
             reports.extend(msgs)
-            if best:
-                candidates.append(best)
+            if best and first_candidate is None:
+                first_candidate = best
         elif isinstance(res, Exception):
             log.error("Batch error: %s", res)
 
-    if not reports and SEND_TOP_ON_EMPTY and candidates:
-        candidates.sort(key=lambda x: (x[2]["score"], x[2]["liquidity_score"]), reverse=True)
-        top_item, top_tf, top_res, top_ev, top_hits = candidates[0]
-        top_events = list(top_ev) if top_ev else ["أعلى تقييم وسيولة في الدفعة"]
-        reports.append((top_item, top_tf, top_res, top_events, top_hits))
+    if not reports and SEND_TOP_ON_EMPTY and first_candidate:
+        f_item, f_tf, f_res, f_ev, f_hits = first_candidate
+        f_events = list(f_ev) if f_ev else ["متابعة الدفعة الحالية"]
+        reports.append((f_item, f_tf, f_res, f_events, f_hits))
 
     set_cursor(
         market,
@@ -1633,8 +1648,8 @@ async def main():
     ) as session:
 
         schedules = {
-            "US": "مستمر (الأسهم الأمريكية)",
-            "TASI": "مستمر (السوق السعودي)",
+            "US": "مستمر (جميع الأسهم الأمريكية - بدون OTC)",
+            "TASI": "مستمر (جميع الأسهم السعودي)",
             "CRYPTO": "مستمر (جميع العملات - بدون Binance)"
         }
 
