@@ -25,8 +25,7 @@ except ImportError:
 
 # =========================================================
 # AI PRO MAX V13 — CLEAN 24/7 ULTRA HD TERMINAL + WEBHOOK
-# US (NO OTC) + TASI (SAHMK) + CRYPTO (USD & USDT)
-# VOLUME + STRONG LIQUIDITY + PRE-PUMP (🟢) + DASHBOARDS
+# US (NO OTC) + TASI (SAHMK CACHED & RATE-SAFE) + CRYPTO
 # =========================================================
 
 APP = "AI PRO MAX"
@@ -34,7 +33,7 @@ VERSION = "V13 ULTRA HD"
 
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "8"))
-TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "6"))
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
 CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "1"))
 
 WORKERS = int(os.getenv("WORKERS", "4"))
@@ -43,12 +42,16 @@ TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
+# إعدادات تخفيف استهلاك SAHMK API
+SAHMK_UNIVERSE_TTL = int(os.getenv("SAHMK_UNIVERSE_TTL", str(7 * 86400)))  # افتراضياً كل 7 أيام
+SAHMK_USE_HISTORICAL = os.getenv("SAHMK_USE_HISTORICAL", "0").strip() in ("1", "true", "yes", "on")
+
 WEB_HOST = "0.0.0.0"
 WEB_PORT = int(os.getenv("PORT", "8080"))
 
 US_MIN_PRICE = 0.12
 US_TIMEFRAMES = ["15m", "1h", "4h"]
-TASI_TIMEFRAMES = ["15m", "1h", "4h"]
+TASI_TIMEFRAMES = [x.strip() for x in os.getenv("TASI_TIMEFRAMES", "1h").split(",") if x.strip()] or ["1h"]
 CRYPTO_TIMEFRAMES = ["1h"]
 
 # المفاتيح كما هي
@@ -81,6 +84,9 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(message)s"
 )
 log = logging.getLogger("AIPROMAX")
+
+# حالة تبريد مؤقتة عند استنفاد حصة SAHMK (429)
+SAHMK_COOLDOWN_UNTIL = 0.0
 
 # =========================================================
 # TWELVE DATA RATE LIMITER (MAX 8 REQ / 60s)
@@ -230,17 +236,22 @@ def save_universe(market, symbols):
     con.commit()
     con.close()
 
-def load_universe(market):
+def load_universe_with_age(market):
     con = db()
-    row = con.execute("SELECT symbols_json FROM universes WHERE market=?", (market,)).fetchone()
+    row = con.execute("SELECT symbols_json, updated FROM universes WHERE market=?", (market,)).fetchone()
     con.close()
     if not row:
-        return []
+        return [], 0.0
     try:
         data = json.loads(row[0])
-        return data if isinstance(data, list) else []
+        updated = float(row[1] or 0.0)
+        return (data if isinstance(data, list) else []), updated
     except Exception:
-        return []
+        return [], 0.0
+
+def load_universe(market):
+    symbols, _ = load_universe_with_age(market)
+    return symbols
 
 def store_live_tick(market, symbol, o, h, l, c, v):
     con = db()
@@ -531,12 +542,23 @@ DEFAULT_HEADERS = {
     "Accept": "application/json,text/plain,*/*"
 }
 
-async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False):
+def sahmk_in_cooldown():
+    return time.time() < SAHMK_COOLDOWN_UNTIL
+
+def set_sahmk_cooldown(seconds=3600):
+    global SAHMK_COOLDOWN_UNTIL
+    SAHMK_COOLDOWN_UNTIL = max(SAHMK_COOLDOWN_UNTIL, time.time() + max(60, seconds))
+
+async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False, is_sahmk=False):
+    if is_sahmk and sahmk_in_cooldown():
+        return None
+
     merged_headers = dict(DEFAULT_HEADERS)
     if headers:
         merged_headers.update(headers)
 
-    for attempt in range(retries):
+    max_attempts = 1 if is_sahmk else retries
+    for attempt in range(max_attempts):
         try:
             if use_td_limiter:
                 await td_limiter.acquire()
@@ -548,6 +570,10 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 timeout=aiohttp.ClientTimeout(total=12)
             ) as response:
                 if response.status == 429:
+                    if is_sahmk:
+                        set_sahmk_cooldown(3600)
+                        log.warning("SAHMK rate limited (429): cooling down for 3600s to protect quota")
+                        return None
                     await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
                 if response.status >= 500:
@@ -764,10 +790,21 @@ async def get_us_symbols(session):
     log.info("US symbols (no OTC): %s", len(symbols))
     return symbols
 
-async def get_sa_symbols(session):
+async def get_sa_symbols(session, force_refresh=False):
+    cached, updated_at = load_universe_with_age("TASI")
+    age = time.time() - updated_at if updated_at > 0 else float("inf")
+
+    if cached and not force_refresh and age < SAHMK_UNIVERSE_TTL:
+        log.info("SAUDI symbols loaded from cache: %s (age=%.0fs)", len(cached), age)
+        return cached
+
     if not SAHMK_KEY:
         log.error("TASI ERROR: SAHMK_API_KEY is missing")
-        return []
+        return cached
+
+    if sahmk_in_cooldown():
+        log.warning("SAHMK in cooldown; returning cached TASI symbols (%s)", len(cached))
+        return cached
 
     endpoint = f"{SAHMK_API}/companies/"
     headers = {
@@ -797,19 +834,27 @@ async def get_sa_symbols(session):
 
                 body = await response.text()
 
+                if response.status == 429:
+                    set_sahmk_cooldown(3600)
+                    log.error(
+                        "TASI API ERROR | status=429 (cooldown 3600s) | body=%s",
+                        body[:500]
+                    )
+                    return cached or symbols
+
                 if response.status != 200:
                     log.error(
                         "TASI API ERROR | status=%s | body=%s",
                         response.status,
                         body[:1000]
                     )
-                    return symbols
+                    return cached or symbols
 
                 try:
                     data = json.loads(body)
                 except Exception:
                     log.error("TASI INVALID JSON: %s", body[:500])
-                    return symbols
+                    return cached or symbols
 
                 if isinstance(data, list):
                     rows = data
@@ -888,7 +933,10 @@ async def get_sa_symbols(session):
             break
 
     log.info("TASI FINAL SYMBOL COUNT: %s", len(symbols))
-    return symbols
+    if symbols:
+        save_universe("TASI", symbols)
+        return symbols
+    return cached
 
 async def get_crypto_symbols(session):
     if not TWELVE_KEY:
@@ -991,7 +1039,7 @@ async def us_bars(session, symbol, interval):
     return []
 
 async def sa_bars(session, symbol, interval):
-    if not SAHMK_KEY:
+    if not SAHMK_KEY or sahmk_in_cooldown():
         return []
     clean_sym = symbol.replace(".SR", "").strip()
     headers = {"X-API-Key": SAHMK_KEY}
@@ -999,39 +1047,35 @@ async def sa_bars(session, symbol, interval):
     api_interval, factor = interval_map.get(interval, ("15min", 1))
     days = 7 if api_interval == "15min" else 20
 
-    data = await get_json(
-        session,
-        f"{SAHMK_API}/historical/{clean_sym}/",
-        headers=headers,
-        params={
-            "interval": api_interval,
-            "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
-            "to": datetime.now().strftime("%Y-%m-%d"),
-            "limit": 120
-        }
-    )
-    if data:
-        rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-        bars = [{
-            "open": float(x["open"]),
-            "high": float(x["high"]),
-            "low": float(x["low"]),
-            "close": float(x["close"]),
-            "volume": float(x["volume"]),
-            "time": x.get("date")
-        } for x in rows if all(k in x for k in ("open", "high", "low", "close", "volume"))]
-        agg = aggregate_bars(bars, factor)
-        if len(agg) >= 30:
-            return agg
+    if SAHMK_USE_HISTORICAL:
+        data = await get_json(
+            session,
+            f"{SAHMK_API}/historical/{clean_sym}/",
+            headers=headers,
+            params={
+                "interval": api_interval,
+                "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
+                "to": datetime.now().strftime("%Y-%m-%d"),
+                "limit": 120
+            },
+            is_sahmk=True
+        )
+        if data:
+            rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            bars = [{
+                "open": float(x["open"]),
+                "high": float(x["high"]),
+                "low": float(x["low"]),
+                "close": float(x["close"]),
+                "volume": float(x["volume"]),
+                "time": x.get("date")
+            } for x in rows if all(k in x for k in ("open", "high", "low", "close", "volume"))]
+            agg = aggregate_bars(bars, factor)
+            if len(agg) >= 30:
+                return agg
 
-    for endpoint in (
-        f"{SAHMK_API}/companies/{clean_sym}/",
-        f"{SAHMK_API}/stocks/{clean_sym}/",
-        f"{SAHMK_API}/quote/{clean_sym}/"
-    ):
-        qdata = await get_json(session, endpoint, headers=headers)
-        if not isinstance(qdata, dict):
-            continue
+    qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers=headers, is_sahmk=True)
+    if isinstance(qdata, dict):
         q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
         last_p = q.get("price") or q.get("close") or q.get("last_price") or q.get("current_price")
         if last_p:
@@ -1044,7 +1088,6 @@ async def sa_bars(session, symbol, interval):
                 p,
                 q.get("volume") or q.get("traded_volume") or 0
             )
-            break
 
     ticks = get_live_ticks_bars("TASI", clean_sym)
     return ticks if len(ticks) >= 30 else []
@@ -1452,10 +1495,14 @@ async def process_market(session, market, symbols):
     if not is_market_open(market) or not symbols:
         return
 
+    if market == "TASI" and sahmk_in_cooldown():
+        log.info("TASI skipped due to SAHMK rate-limit cooldown")
+        return
+
     if market == "CRYPTO":
         batch_len, workers_num = CRYPTO_BATCH_SIZE, CRYPTO_WORKERS
     elif market == "TASI":
-        batch_len, workers_num = TASI_BATCH_SIZE, 2
+        batch_len, workers_num = TASI_BATCH_SIZE, 1
     else:
         batch_len, workers_num = US_BATCH_SIZE, WORKERS
 
@@ -1516,7 +1563,7 @@ async def main():
 
         schedules = {
             "US": "24 ساعة (جميع الأسهم الأمريكية - بدون OTC)",
-            "TASI": "24 ساعة (جميع الأسهم السعودية - SAHMK)",
+            "TASI": "24 ساعة (جميع الأسهم السعودية - SAHMK بكاش ذكي)",
             "CRYPTO": "24 ساعة (العملات الرقمية - USD & USDT)"
         }
 
@@ -1562,7 +1609,6 @@ async def main():
                             save_universe("US", us)
                         if sa:
                             universes["TASI"] = sa
-                            save_universe("TASI", sa)
                         if crypto:
                             universes["CRYPTO"] = crypto
                             save_universe("CRYPTO", crypto)
