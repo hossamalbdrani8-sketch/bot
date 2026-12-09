@@ -531,10 +531,7 @@ DEFAULT_HEADERS = {
     "Accept": "application/json,text/plain,*/*"
 }
 
-SAHMK_DIAG_PRINTED = False
-
-async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False, diag_sahmk=False):
-    global SAHMK_DIAG_PRINTED
+async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False):
     merged_headers = dict(DEFAULT_HEADERS)
     if headers:
         merged_headers.update(headers)
@@ -550,17 +547,6 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 params=params,
                 timeout=aiohttp.ClientTimeout(total=12)
             ) as response:
-                if diag_sahmk and not SAHMK_DIAG_PRINTED:
-                    body_preview = (await response.text())[:300]
-                    log.info("SAHMK DIAG | url=%s | status=%s | body=%s", url, response.status, body_preview)
-                    SAHMK_DIAG_PRINTED = True
-                    if response.status >= 400:
-                        return None
-                    try:
-                        return json.loads(body_preview) if len(body_preview) < 300 else await response.json(content_type=None)
-                    except Exception:
-                        return None
-
                 if response.status == 429:
                     await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
@@ -570,10 +556,7 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 if response.status >= 400:
                     return None
                 return await response.json(content_type=None)
-        except Exception as exc:
-            if diag_sahmk and not SAHMK_DIAG_PRINTED:
-                log.info("SAHMK DIAG EXC | url=%s | err=%s", url, exc)
-                SAHMK_DIAG_PRINTED = True
+        except Exception:
             await asyncio.sleep(0.8 * (attempt + 1))
     return None
 
@@ -783,79 +766,129 @@ async def get_us_symbols(session):
 
 async def get_sa_symbols(session):
     if not SAHMK_KEY:
+        log.error("TASI ERROR: SAHMK_API_KEY is missing")
         return []
+
+    endpoint = f"{SAHMK_API}/companies/"
+    headers = {
+        "X-API-Key": SAHMK_KEY,
+        "Accept": "application/json"
+    }
 
     symbols = []
     seen = set()
-    headers_variants = [
-        {"X-API-Key": SAHMK_KEY},
-        {"Authorization": f"Bearer {SAHMK_KEY}"},
-        {"Authorization": f"Api-Key {SAHMK_KEY}"},
-        {"api-key": SAHMK_KEY}
-    ]
-    endpoints = [
-        f"{SAHMK_API}/companies/",
-        f"{SAHMK_API}/companies",
-        f"{SAHMK_API}/stocks/",
-        f"{SAHMK_API}/stocks",
-        f"{SAHMK_API}/symbols/"
-    ]
+    offset = 0
+    page_size = 500
 
-    first_attempt = True
-    for headers in headers_variants:
-        for endpoint in endpoints:
-            offset = 0
-            page_size = 100
-            for _ in range(10):
-                data = await get_json(
-                    session,
-                    endpoint,
-                    headers=headers,
-                    params={"limit": page_size, "offset": offset},
-                    diag_sahmk=first_attempt
-                )
-                first_attempt = False
-                if not data:
-                    break
-                if isinstance(data, dict):
+    while True:
+        params = {
+            "market": "TASI",
+            "limit": page_size,
+            "offset": offset
+        }
+
+        try:
+            async with session.get(
+                endpoint,
+                headers=headers,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=20)
+            ) as response:
+
+                body = await response.text()
+
+                if response.status != 200:
+                    log.error(
+                        "TASI API ERROR | status=%s | body=%s",
+                        response.status,
+                        body[:1000]
+                    )
+                    return symbols
+
+                try:
+                    data = json.loads(body)
+                except Exception:
+                    log.error("TASI INVALID JSON: %s", body[:500])
+                    return symbols
+
+                if isinstance(data, list):
+                    rows = data
+                elif isinstance(data, dict):
                     rows = (
                         data.get("results")
-                        or data.get("data")
                         or data.get("companies")
                         or data.get("stocks")
                         or data.get("items")
+                        or data.get("data")
                         or []
                     )
-                elif isinstance(data, list):
-                    rows = data
+
+                    if isinstance(rows, dict):
+                        rows = (
+                            rows.get("results")
+                            or rows.get("companies")
+                            or rows.get("items")
+                            or []
+                        )
+
                 else:
                     rows = []
-                if not rows:
+
+                if not isinstance(rows, list) or not rows:
+                    log.warning(
+                        "TASI EMPTY RESPONSE | offset=%s | keys=%s",
+                        offset,
+                        list(data.keys()) if isinstance(data, dict) else type(data).__name__
+                    )
                     break
 
-                before = len(symbols)
+                added = 0
+
                 for item in rows:
                     if not isinstance(item, dict):
                         continue
-                    symbol = str(item.get("symbol") or item.get("ticker") or item.get("code") or "").strip()
+
+                    symbol = str(
+                        item.get("symbol")
+                        or item.get("ticker")
+                        or item.get("code")
+                        or ""
+                    ).strip()
+
                     if not symbol or symbol in seen:
                         continue
+
                     seen.add(symbol)
+
+                    name = (
+                        item.get("name_ar")
+                        or item.get("name_en")
+                        or item.get("name")
+                        or symbol
+                    )
+
                     symbols.append({
                         "symbol": symbol,
-                        "name": item.get("name_ar") or item.get("name_en") or item.get("name") or symbol
+                        "name": str(name)
                     })
+                    added += 1
 
-                if len(symbols) == before or len(rows) < page_size:
+                log.info(
+                    "TASI PAGE | offset=%s | received=%s | added=%s | total=%s",
+                    offset, len(rows), added, len(symbols)
+                )
+
+                if len(rows) < page_size:
                     break
+
                 offset += page_size
 
-            if symbols:
-                log.info("SAUDI symbols (SAHMK): %s", len(symbols))
-                return symbols
+        except Exception as exc:
+            log.exception("TASI FETCH ERROR: %s", exc)
+            break
 
-    log.info("SAUDI symbols (SAHMK): 0")
-    return []
+    log.info("TASI FINAL SYMBOL COUNT: %s", len(symbols))
+    return symbols
 
 async def get_crypto_symbols(session):
     if not TWELVE_KEY:
