@@ -24,15 +24,15 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V13 — CLEAN 24/7 ULTRA HD TERMINAL + WEBHOOK
-# US (NO OTC) + TASI (SAHMK CACHED & RATE-SAFE) + CRYPTO
+# AI PRO MAX V13 — HIGH-SPEED 24/7 TERMINAL + FAST WEBHOOK
+# US (NO OTC) + TASI (SAHMK CACHED) + CRYPTO (USD & USDT)
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V13 ULTRA HD"
+VERSION = "V13 ULTRA HD TURBO"
 
 # =========================================================
-# المتغيرات والمفاتيح (كل مفتاح على حدة)
+# المتغيرات والمفاتيح
 # =========================================================
 CHAT_ID = os.getenv("CHAT_ID", "")
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "")
@@ -43,7 +43,6 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "")
 US_TOKEN = os.getenv("US_TOKEN", "")
 WEBHOOK_BASE_URL = os.getenv("WEBHOOK_BASE_URL", "")
 
-# أسماء مختصرة متوافقة مع بقية أجزاء الكود
 SIFTING_KEY = SIFTING_API_KEY
 SAHMK_KEY = SAHMK_API_KEY
 TWELVE_KEY = TWELVEDATA_API_KEY
@@ -58,20 +57,21 @@ TASI_CHAT = os.getenv("TASI_CHAT_ID", "") or GENERAL_CHAT
 CRYPTO_CHAT = os.getenv("CRYPTO_CHAT_ID", "") or GENERAL_CHAT
 
 # =========================================================
-# إعدادات التشغيل والفحص
+# إعدادات التسريع والأداء العالي
 # =========================================================
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
-US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "8"))
-TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
-CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "1"))
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "45"))
+US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "20"))
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "4"))
+CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "3"))
 
-WORKERS = int(os.getenv("WORKERS", "4"))
-CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
+WORKERS = int(os.getenv("WORKERS", "8"))
+TASI_WORKERS = int(os.getenv("TASI_WORKERS", "2"))
+CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "2"))
 TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
+
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
-# إعدادات تخفيف استهلاك SAHMK API
 SAHMK_UNIVERSE_TTL = int(os.getenv("SAHMK_UNIVERSE_TTL", str(7 * 86400)))
 SAHMK_USE_HISTORICAL = os.getenv("SAHMK_USE_HISTORICAL", "0").strip() in ("1", "true", "yes", "on")
 
@@ -100,11 +100,11 @@ logging.basicConfig(
 )
 log = logging.getLogger("AIPROMAX")
 
-# حالة تبريد مؤقتة عند استنفاد حصة SAHMK (429)
 SAHMK_COOLDOWN_UNTIL = 0.0
+UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 
 # =========================================================
-# TWELVE DATA RATE LIMITER (MAX 8 REQ / 60s)
+# TWELVE DATA RATE LIMITER
 # =========================================================
 
 class TwelveDataRateLimiter:
@@ -121,9 +121,8 @@ class TwelveDataRateLimiter:
                 self.calls.popleft()
 
             if len(self.calls) >= self.max_calls:
-                wait_for = self.period - (now - self.calls[0]) + 0.3
+                wait_for = self.period - (now - self.calls[0]) + 0.2
                 if wait_for > 0:
-                    log.info("TwelveData rate guard: waiting %.1fs (%s/min)", wait_for, self.max_calls)
                     await asyncio.sleep(wait_for)
 
             now_after = time.monotonic()
@@ -142,6 +141,7 @@ def db():
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.execute("PRAGMA journal_mode=WAL;")
+    con.execute("PRAGMA synchronous=NORMAL;")
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS states (
@@ -312,7 +312,11 @@ def is_market_open(market):
 # FONT & DASHBOARD IMAGE
 # =========================================================
 
+_FONT_CACHE = {}
+
 def load_font(size):
+    if size in _FONT_CACHE:
+        return _FONT_CACHE[size]
     script_dir = os.path.dirname(os.path.abspath(__file__))
     paths = [
         os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
@@ -329,10 +333,14 @@ def load_font(size):
     for path in paths:
         if path and os.path.exists(path):
             try:
-                return ImageFont.truetype(path, size)
+                fnt = ImageFont.truetype(path, size)
+                _FONT_CACHE[size] = fnt
+                return fnt
             except Exception:
                 pass
-    return ImageFont.load_default()
+    fnt = ImageFont.load_default()
+    _FONT_CACHE[size] = fnt
+    return fnt
 
 def draw_rtl(draw, xy, text, font, fill, anchor="ra"):
     draw.text(xy, rtl(text), font=font, fill=fill, anchor=anchor)
@@ -543,13 +551,13 @@ def create_dashboard(market, item, tf, result, events, hits):
     draw.text((95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), font=footer_font, fill=muted, anchor="lm")
 
     output = io.BytesIO()
-    image.save(output, format="PNG", optimize=True)
+    image.save(output, format="PNG", optimize=False, compress_level=3)
     output.seek(0)
     output.name = f"{symbol}_{tf}.png"
     return output
 
 # =========================================================
-# HTTP, WEBHOOK SERVER & TELEGRAM
+# HTTP, FAST WEBHOOK SERVER & TELEGRAM
 # =========================================================
 
 DEFAULT_HEADERS = {
@@ -582,23 +590,23 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 url,
                 headers=merged_headers,
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=12)
+                timeout=aiohttp.ClientTimeout(total=10)
             ) as response:
                 if response.status == 429:
                     if is_sahmk:
                         set_sahmk_cooldown(3600)
-                        log.warning("SAHMK rate limited (429): cooling down for 3600s to protect quota")
+                        log.warning("SAHMK rate limited (429): cooling down for 3600s")
                         return None
-                    await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
+                    await asyncio.sleep(8.0 if use_td_limiter else 1.0 * (attempt + 1))
                     continue
                 if response.status >= 500:
-                    await asyncio.sleep(1.0 * (attempt + 1))
+                    await asyncio.sleep(0.5 * (attempt + 1))
                     continue
                 if response.status >= 400:
                     return None
                 return await response.json(content_type=None)
         except Exception:
-            await asyncio.sleep(0.8 * (attempt + 1))
+            await asyncio.sleep(0.4 * (attempt + 1))
     return None
 
 def get_public_base_url():
@@ -631,7 +639,11 @@ async def register_webhooks(session):
         try:
             async with session.post(
                 f"{TELEGRAM_API}/bot{token}/setWebhook",
-                json={"url": hook_url},
+                json={
+                    "url": hook_url,
+                    "max_connections": 80,
+                    "allowed_updates": ["message", "edited_message", "callback_query"]
+                },
                 timeout=aiohttp.ClientTimeout(total=10)
             ) as resp:
                 data = await resp.json(content_type=None)
@@ -648,13 +660,26 @@ def make_webhook_handler(market):
             payload = await request.json()
         except Exception:
             payload = {}
+
         msg = payload.get("message") or payload.get("edited_message") or {}
         text = (msg.get("text") or "").strip()
         chat_id = (msg.get("chat") or {}).get("id")
-        if text == "/ping" and chat_id:
+
+        if text and chat_id:
             token, _ = bot_details(market)
             if token:
-                asyncio.create_task(telegram_text(request.app["http_session"], token, chat_id, f"{APP} {VERSION} ({market}) active"))
+                cmd = text.split()[0].lower()
+                if cmd in ("/start", "/ping", "/status"):
+                    count = len(UNIVERSES_REF.get(market, []))
+                    pos = get_cursor(market)
+                    reply = (
+                        f"⚡ {APP} {VERSION}\n"
+                        f"السوق: {market} | الحالة: نشط وسريع\n"
+                        f"الرموز: {count:,} | المؤشر: {pos:,}\n"
+                        f"دورة الفحص: {SCAN_SECONDS} ثانية"
+                    )
+                    asyncio.create_task(telegram_text(request.app["http_session"], token, chat_id, reply))
+
         return web.json_response({"ok": True})
     return handler
 
@@ -671,7 +696,7 @@ async def start_webhook_server(http_session):
     await runner.setup()
     site = web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
-    log.info("Webhook server started on http://%s:%s", WEB_HOST, WEB_PORT)
+    log.info("Fast Webhook server started on http://%s:%s", WEB_HOST, WEB_PORT)
     return runner
 
 async def telegram_text(session, token, chat, message):
@@ -687,7 +712,7 @@ async def telegram_text(session, token, chat, message):
                     "text": message[start:start + 3900],
                     "disable_web_page_preview": True
                 },
-                timeout=aiohttp.ClientTimeout(total=20)
+                timeout=aiohttp.ClientTimeout(total=15)
             ) as response:
                 data = await response.json(content_type=None)
                 if response.status != 200 or not data.get("ok"):
@@ -707,7 +732,7 @@ async def telegram_photo(session, token, chat, photo, caption):
     form.add_field("caption", caption[:1000])
     form.add_field("photo", photo, filename="AI_PRO_MAX.png", content_type="image/png")
     try:
-        async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=30)) as response:
+        async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as response:
             data = await response.json(content_type=None)
             if response.status != 200 or not data.get("ok"):
                 log.error("Telegram photo error: %s", data)
@@ -725,7 +750,7 @@ def bot_details(market):
     return CRYPTO_BOT, CRYPTO_CHAT
 
 # =========================================================
-# UNIVERSES (PRESERVING NATURAL ORDER | NO OTC IN US | USD/USDT)
+# UNIVERSES
 # =========================================================
 
 def is_otc_us_item(symbol, exchange, mic_code, name):
@@ -851,18 +876,11 @@ async def get_sa_symbols(session, force_refresh=False):
 
                 if response.status == 429:
                     set_sahmk_cooldown(3600)
-                    log.error(
-                        "TASI API ERROR | status=429 (cooldown 3600s) | body=%s",
-                        body[:500]
-                    )
+                    log.error("TASI API ERROR | status=429 (cooldown 3600s)")
                     return cached or symbols
 
                 if response.status != 200:
-                    log.error(
-                        "TASI API ERROR | status=%s | body=%s",
-                        response.status,
-                        body[:1000]
-                    )
+                    log.error("TASI API ERROR | status=%s | body=%s", response.status, body[:500])
                     return cached or symbols
 
                 try:
@@ -882,7 +900,6 @@ async def get_sa_symbols(session, force_refresh=False):
                         or data.get("data")
                         or []
                     )
-
                     if isinstance(rows, dict):
                         rows = (
                             rows.get("results")
@@ -890,57 +907,38 @@ async def get_sa_symbols(session, force_refresh=False):
                             or rows.get("items")
                             or []
                         )
-
                 else:
                     rows = []
 
                 if not isinstance(rows, list) or not rows:
-                    log.warning(
-                        "TASI EMPTY RESPONSE | offset=%s | keys=%s",
-                        offset,
-                        list(data.keys()) if isinstance(data, dict) else type(data).__name__
-                    )
                     break
 
                 added = 0
-
                 for item in rows:
                     if not isinstance(item, dict):
                         continue
-
                     symbol = str(
                         item.get("symbol")
                         or item.get("ticker")
                         or item.get("code")
                         or ""
                     ).strip()
-
                     if not symbol or symbol in seen:
                         continue
-
                     seen.add(symbol)
-
                     name = (
                         item.get("name_ar")
                         or item.get("name_en")
                         or item.get("name")
                         or symbol
                     )
-
-                    symbols.append({
-                        "symbol": symbol,
-                        "name": str(name)
-                    })
+                    symbols.append({"symbol": symbol, "name": str(name)})
                     added += 1
 
-                log.info(
-                    "TASI PAGE | offset=%s | received=%s | added=%s | total=%s",
-                    offset, len(rows), added, len(symbols)
-                )
+                log.info("TASI PAGE | offset=%s | received=%s | added=%s | total=%s", offset, len(rows), added, len(symbols))
 
                 if len(rows) < page_size:
                     break
-
                 offset += page_size
 
         except Exception as exc:
@@ -1139,7 +1137,7 @@ async def crypto_bars(session, symbol, interval):
     return aggregate_bars(bars, factor)
 
 # =========================================================
-# INDICATORS, LIQUIDITY & PRE-PUMP (🟢)
+# INDICATORS, LIQUIDITY & PRE-PUMP
 # =========================================================
 
 def ema(values, period):
@@ -1430,7 +1428,7 @@ def signal_events(market, symbol, tf, result, item_name=""):
     return events
 
 # =========================================================
-# SCAN & SEND
+# FAST PARALLEL SCAN & SEND
 # =========================================================
 
 async def send_dashboard(session, market, item, tf, result, events, hits):
@@ -1458,7 +1456,7 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
     ).strip()
 
     try:
-        photo = create_dashboard(market, item, tf, result, events, hits)
+        photo = await asyncio.to_thread(create_dashboard, market, item, tf, result, events, hits)
         return await telegram_photo(session, token, chat, photo, caption)
     except Exception as exc:
         log.exception("Dashboard error: %s", exc)
@@ -1517,7 +1515,7 @@ async def process_market(session, market, symbols):
     if market == "CRYPTO":
         batch_len, workers_num = CRYPTO_BATCH_SIZE, CRYPTO_WORKERS
     elif market == "TASI":
-        batch_len, workers_num = TASI_BATCH_SIZE, 1
+        batch_len, workers_num = TASI_BATCH_SIZE, TASI_WORKERS
     else:
         batch_len, workers_num = US_BATCH_SIZE, WORKERS
 
@@ -1555,63 +1553,69 @@ async def process_market(session, market, symbols):
 
     set_cursor(market, 0 if end >= len(symbols) else end)
 
-    sent = 0
-    for item, tf, result, events, hits in reports:
-        if await send_dashboard(session, market, item, tf, result, events, hits):
-            sent += 1
-        await asyncio.sleep(0.2)
+    # إرسال متوازي فائق السرعة بحد 3 لوحات متزامنة لكل سوق
+    send_sem = asyncio.Semaphore(3)
+
+    async def fast_send(rep):
+        async with send_sem:
+            item, tf, result, events, hits = rep
+            return await send_dashboard(session, market, item, tf, result, events, hits)
+
+    send_results = await asyncio.gather(*(fast_send(r) for r in reports), return_exceptions=True)
+    sent = sum(1 for x in send_results if x is True)
 
     log.info("%s scanned %s/%s | reports=%s | sent=%s", market, end, len(symbols), len(reports), sent)
 
 # =========================================================
-# MAIN LOOP (24/7)
+# MAIN LOOP (24/7 TURBO)
 # =========================================================
 
 async def main():
     db()
-    connector = aiohttp.TCPConnector(limit=WORKERS * 4 + 10, ttl_dns_cache=300)
-    timeout = aiohttp.ClientTimeout(total=30)
+    connector = aiohttp.TCPConnector(limit=WORKERS * 6 + 20, ttl_dns_cache=600)
+    timeout = aiohttp.ClientTimeout(total=25)
 
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
         runner = await start_webhook_server(session)
         await register_webhooks(session)
 
         schedules = {
-            "US": "24 ساعة (جميع الأسهم الأمريكية - بدون OTC)",
+            "US": "24 ساعة (جميع الأسهم الأمريكية - سرعة عالية)",
             "TASI": "24 ساعة (جميع الأسهم السعودية - SAHMK بكاش ذكي)",
             "CRYPTO": "24 ساعة (العملات الرقمية - USD & USDT)"
         }
 
+        startup_tasks = []
         for market in ("US", "TASI", "CRYPTO"):
             token, chat = bot_details(market)
             tfs_display = (
                 CRYPTO_TIMEFRAMES if market == "CRYPTO"
                 else (TASI_TIMEFRAMES if market == "TASI" else US_TIMEFRAMES)
             )
-            await telegram_text(
+            startup_tasks.append(telegram_text(
                 session,
                 token,
                 chat,
-                f"AI PRO MAX V13 ULTRA HD\n"
+                f"AI PRO MAX V13 ULTRA HD TURBO\n"
                 f"تم تشغيل بوت {market}\n"
                 f"نظام الفحص: {schedules[market]}\n"
                 f"الفواصل: {' | '.join(tfs_display)}\n"
                 f"دورة الفحص: {SCAN_SECONDS} ثانية\n"
-                f"لوحات التداول: صور عالية الدقة\n"
-                f"تقييم الأفضلية: 10 إلى 100\n"
-                f"الأهداف: 1 إلى 20\n"
-                f"قاعدة البيانات: مفعلة"
-            )
+                f"سرعة الاستقبال والإرسال: فائقة"
+            ))
+        await asyncio.gather(*startup_tasks, return_exceptions=True)
 
         universes = {
             "US": load_universe("US"),
             "TASI": load_universe("TASI"),
             "CRYPTO": load_universe("CRYPTO")
         }
+        UNIVERSES_REF.update(universes)
         last_refresh = 0
 
         try:
             while True:
+                t0 = time.monotonic()
                 try:
                     if last_refresh == 0 or (time.time() - last_refresh >= 43200):
                         us, sa, crypto = await asyncio.gather(
@@ -1628,18 +1632,21 @@ async def main():
                             universes["CRYPTO"] = crypto
                             save_universe("CRYPTO", crypto)
 
+                        UNIVERSES_REF.update(universes)
                         last_refresh = time.time()
 
+                        refresh_tasks = []
                         for market, symbols in universes.items():
                             token, chat = bot_details(market)
-                            await telegram_text(
+                            refresh_tasks.append(telegram_text(
                                 session,
                                 token,
                                 chat,
                                 f"تحديث قائمة {market}\n"
                                 f"عدد الرموز: {len(symbols):,}\n"
                                 f"الفحص المستمر فعال"
-                            )
+                            ))
+                        await asyncio.gather(*refresh_tasks, return_exceptions=True)
 
                     await asyncio.gather(
                         process_market(session, "US", universes["US"]),
@@ -1648,14 +1655,16 @@ async def main():
                         return_exceptions=True
                     )
 
-                    log.info("Next scan in %s seconds", SCAN_SECONDS)
-                    await asyncio.sleep(SCAN_SECONDS)
+                    elapsed = time.monotonic() - t0
+                    sleep_for = max(5, SCAN_SECONDS - int(elapsed))
+                    log.info("Cycle done in %.1fs | Next scan in %s seconds", elapsed, sleep_for)
+                    await asyncio.sleep(sleep_for)
 
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     log.exception("MAIN LOOP ERROR")
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(3)
         finally:
             await runner.cleanup()
 
