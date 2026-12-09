@@ -531,7 +531,10 @@ DEFAULT_HEADERS = {
     "Accept": "application/json,text/plain,*/*"
 }
 
-async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False):
+SAHMK_DIAG_PRINTED = False
+
+async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False, diag_sahmk=False):
+    global SAHMK_DIAG_PRINTED
     merged_headers = dict(DEFAULT_HEADERS)
     if headers:
         merged_headers.update(headers)
@@ -547,6 +550,17 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 params=params,
                 timeout=aiohttp.ClientTimeout(total=12)
             ) as response:
+                if diag_sahmk and not SAHMK_DIAG_PRINTED:
+                    body_preview = (await response.text())[:300]
+                    log.info("SAHMK DIAG | url=%s | status=%s | body=%s", url, response.status, body_preview)
+                    SAHMK_DIAG_PRINTED = True
+                    if response.status >= 400:
+                        return None
+                    try:
+                        return json.loads(body_preview) if len(body_preview) < 300 else await response.json(content_type=None)
+                    except Exception:
+                        return None
+
                 if response.status == 429:
                     await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
@@ -556,7 +570,10 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 if response.status >= 400:
                     return None
                 return await response.json(content_type=None)
-        except Exception:
+        except Exception as exc:
+            if diag_sahmk and not SAHMK_DIAG_PRINTED:
+                log.info("SAHMK DIAG EXC | url=%s | err=%s", url, exc)
+                SAHMK_DIAG_PRINTED = True
             await asyncio.sleep(0.8 * (attempt + 1))
     return None
 
@@ -784,6 +801,7 @@ async def get_sa_symbols(session):
         f"{SAHMK_API}/symbols/"
     ]
 
+    first_attempt = True
     for headers in headers_variants:
         for endpoint in endpoints:
             offset = 0
@@ -793,8 +811,10 @@ async def get_sa_symbols(session):
                     session,
                     endpoint,
                     headers=headers,
-                    params={"limit": page_size, "offset": offset}
+                    params={"limit": page_size, "offset": offset},
+                    diag_sahmk=first_attempt
                 )
+                first_attempt = False
                 if not data:
                     break
                 if isinstance(data, dict):
@@ -834,6 +854,7 @@ async def get_sa_symbols(session):
                 log.info("SAUDI symbols (SAHMK): %s", len(symbols))
                 return symbols
 
+    log.info("SAUDI symbols (SAHMK): 0")
     return []
 
 async def get_crypto_symbols(session):
