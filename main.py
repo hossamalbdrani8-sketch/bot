@@ -10,6 +10,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
+from aiohttp import web
 from PIL import Image, ImageDraw, ImageFont
 
 try:
@@ -23,7 +24,7 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V13 — CLEAN 24/7 ULTRA HD TERMINAL
+# AI PRO MAX V13 — CLEAN 24/7 ULTRA HD TERMINAL + WEBHOOK
 # US (NO OTC) + TASI (SAHMK) + CRYPTO (USD & USDT)
 # VOLUME + STRONG LIQUIDITY + PRE-PUMP (🟢) + DASHBOARDS
 # =========================================================
@@ -41,6 +42,9 @@ CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
 TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
+
+WEB_HOST = "0.0.0.0"
+WEB_PORT = int(os.getenv("PORT", "8080"))
 
 US_MIN_PRICE = 0.12
 US_TIMEFRAMES = ["15m", "1h", "4h"]
@@ -519,7 +523,7 @@ def create_dashboard(market, item, tf, result, events, hits):
     return output
 
 # =========================================================
-# HTTP & TELEGRAM
+# HTTP, WEBHOOK SERVER & TELEGRAM
 # =========================================================
 
 DEFAULT_HEADERS = {
@@ -555,6 +559,79 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
         except Exception:
             await asyncio.sleep(0.8 * (attempt + 1))
     return None
+
+def get_public_base_url():
+    raw = (
+        os.getenv("WEBHOOK_BASE_URL")
+        or os.getenv("RAILWAY_PUBLIC_DOMAIN")
+        or os.getenv("RAILWAY_STATIC_URL")
+        or ""
+    ).strip()
+    if not raw:
+        return ""
+    if not raw.startswith(("http://", "https://")):
+        raw = f"https://{raw}"
+    return raw.rstrip("/")
+
+async def register_webhooks(session):
+    base_url = get_public_base_url()
+    if not base_url:
+        log.info("Webhook server listening on %s:%s (no public domain set)", WEB_HOST, WEB_PORT)
+        return
+
+    targets = [
+        ("US", US_BOT, f"{base_url}/telegram/us"),
+        ("TASI", TASI_BOT, f"{base_url}/telegram/tasi"),
+        ("CRYPTO", CRYPTO_BOT, f"{base_url}/telegram/crypto"),
+    ]
+    for market, token, hook_url in targets:
+        if not token:
+            continue
+        try:
+            async with session.post(
+                f"{TELEGRAM_API}/bot{token}/setWebhook",
+                json={"url": hook_url},
+                timeout=aiohttp.ClientTimeout(total=10)
+            ) as resp:
+                data = await resp.json(content_type=None)
+                log.info("Webhook %s -> %s | ok=%s", market, hook_url, data.get("ok"))
+        except Exception as exc:
+            log.warning("Webhook setup failed for %s: %s", market, exc)
+
+async def handle_health(request):
+    return web.json_response({"status": "ok", "app": APP, "version": VERSION})
+
+def make_webhook_handler(market):
+    async def handler(request):
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        msg = payload.get("message") or payload.get("edited_message") or {}
+        text = (msg.get("text") or "").strip()
+        chat_id = (msg.get("chat") or {}).get("id")
+        if text == "/ping" and chat_id:
+            token, _ = bot_details(market)
+            if token:
+                asyncio.create_task(telegram_text(request.app["http_session"], token, chat_id, f"{APP} {VERSION} ({market}) active"))
+        return web.json_response({"ok": True})
+    return handler
+
+async def start_webhook_server(http_session):
+    app = web.Application()
+    app["http_session"] = http_session
+    app.router.add_get("/", handle_health)
+    app.router.add_post("/", handle_health)
+    app.router.add_post("/telegram/us", make_webhook_handler("US"))
+    app.router.add_post("/telegram/tasi", make_webhook_handler("TASI"))
+    app.router.add_post("/telegram/crypto", make_webhook_handler("CRYPTO"))
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, WEB_HOST, WEB_PORT)
+    await site.start()
+    log.info("Webhook server started on http://%s:%s", WEB_HOST, WEB_PORT)
+    return runner
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
@@ -1380,6 +1457,9 @@ async def main():
     timeout = aiohttp.ClientTimeout(total=30)
 
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+        runner = await start_webhook_server(session)
+        await register_webhooks(session)
+
         schedules = {
             "US": "24 ساعة (جميع الأسهم الأمريكية - بدون OTC)",
             "TASI": "24 ساعة (جميع الأسهم السعودية - SAHMK)",
@@ -1414,52 +1494,55 @@ async def main():
         }
         last_refresh = 0
 
-        while True:
-            try:
-                if last_refresh == 0 or (time.time() - last_refresh >= 43200):
-                    us, sa, crypto = await asyncio.gather(
-                        get_us_symbols(session),
-                        get_sa_symbols(session),
-                        get_crypto_symbols(session)
-                    )
-                    if us:
-                        universes["US"] = us
-                        save_universe("US", us)
-                    if sa:
-                        universes["TASI"] = sa
-                        save_universe("TASI", sa)
-                    if crypto:
-                        universes["CRYPTO"] = crypto
-                        save_universe("CRYPTO", crypto)
-
-                    last_refresh = time.time()
-
-                    for market, symbols in universes.items():
-                        token, chat = bot_details(market)
-                        await telegram_text(
-                            session,
-                            token,
-                            chat,
-                            f"تحديث قائمة {market}\n"
-                            f"عدد الرموز: {len(symbols):,}\n"
-                            f"الفحص المستمر فعال"
+        try:
+            while True:
+                try:
+                    if last_refresh == 0 or (time.time() - last_refresh >= 43200):
+                        us, sa, crypto = await asyncio.gather(
+                            get_us_symbols(session),
+                            get_sa_symbols(session),
+                            get_crypto_symbols(session)
                         )
+                        if us:
+                            universes["US"] = us
+                            save_universe("US", us)
+                        if sa:
+                            universes["TASI"] = sa
+                            save_universe("TASI", sa)
+                        if crypto:
+                            universes["CRYPTO"] = crypto
+                            save_universe("CRYPTO", crypto)
 
-                await asyncio.gather(
-                    process_market(session, "US", universes["US"]),
-                    process_market(session, "TASI", universes["TASI"]),
-                    process_market(session, "CRYPTO", universes["CRYPTO"]),
-                    return_exceptions=True
-                )
+                        last_refresh = time.time()
 
-                log.info("Next scan in %s seconds", SCAN_SECONDS)
-                await asyncio.sleep(SCAN_SECONDS)
+                        for market, symbols in universes.items():
+                            token, chat = bot_details(market)
+                            await telegram_text(
+                                session,
+                                token,
+                                chat,
+                                f"تحديث قائمة {market}\n"
+                                f"عدد الرموز: {len(symbols):,}\n"
+                                f"الفحص المستمر فعال"
+                            )
 
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("MAIN LOOP ERROR")
-                await asyncio.sleep(5)
+                    await asyncio.gather(
+                        process_market(session, "US", universes["US"]),
+                        process_market(session, "TASI", universes["TASI"]),
+                        process_market(session, "CRYPTO", universes["CRYPTO"]),
+                        return_exceptions=True
+                    )
+
+                    log.info("Next scan in %s seconds", SCAN_SECONDS)
+                    await asyncio.sleep(SCAN_SECONDS)
+
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("MAIN LOOP ERROR")
+                    await asyncio.sleep(5)
+        finally:
+            await runner.cleanup()
 
 if __name__ == "__main__":
     try:
