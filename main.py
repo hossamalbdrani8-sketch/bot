@@ -24,26 +24,29 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V12 — ULTRA HD TRADING TERMINAL
-# US (NO OTC) + TASI/NOMU (SAHMK ONLY) + CRYPTO (NO BINANCE)
-# LOW API USAGE ACROSS ALL KEYS | TD STRICT 8 RPM
+# AI PRO MAX V12 — ULTRA HD TRADING TERMINAL (24/7)
+# US (NO OTC) + TASI (SAHMK) + CRYPTO (USD & USDT ONLY)
+# STRICT LOW QUOTA ACROSS ALL API KEYS
 # =========================================================
 
 APP = "AI PRO MAX"
 VERSION = "V12 ULTRA HD"
 
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
-BATCH_SIZE = int(os.getenv("BATCH_SIZE", "10"))
-CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "2"))
-WORKERS = int(os.getenv("WORKERS", "4"))
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "300"))
+US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "6"))
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "3"))
+CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "1"))
+
+WORKERS = int(os.getenv("WORKERS", "3"))
 CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
-TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
+TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "6"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
 US_MIN_PRICE = 0.12
-TIMEFRAMES = ["3m", "5m", "15m", "1h", "2h", "4h"]
-CRYPTO_TIMEFRAMES = ["15m", "1h", "4h"]
+US_TIMEFRAMES = ["15m", "1h", "4h"]
+TASI_TIMEFRAMES = ["15m", "1h", "4h"]
+CRYPTO_TIMEFRAMES = ["1h"]
 
 # المفاتيح الموجودة كما هي
 SIFTING_KEY = os.getenv("SIFTING_API_KEY", "")
@@ -59,11 +62,7 @@ US_CHAT = os.getenv("US_CHAT_ID", "") or GENERAL_CHAT
 TASI_CHAT = os.getenv("TASI_CHAT_ID", "") or GENERAL_CHAT
 CRYPTO_CHAT = os.getenv("CRYPTO_CHAT_ID", "") or GENERAL_CHAT
 
-CRYPTO_QUOTES = {
-    q.strip().upper()
-    for q in os.getenv("CRYPTO_QUOTES", "USD,USDT").split(",")
-    if q.strip()
-}
+CRYPTO_QUOTES = {"USD", "USDT"}
 
 TELEGRAM_API = "https://api.telegram.org"
 SAHMK_API = "https://api.sahmk.sa/api/v1"
@@ -88,11 +87,11 @@ logging.basicConfig(
 log = logging.getLogger("AIPROMAX")
 
 # =========================================================
-# TWELVE DATA STRICT RATE LIMITER (MAX 8 REQUESTS / 60s)
+# TWELVE DATA STRICT RATE LIMITER
 # =========================================================
 
 class TwelveDataRateLimiter:
-    def __init__(self, max_calls=8, period=60.0):
+    def __init__(self, max_calls=6, period=60.0):
         self.max_calls = max(1, max_calls)
         self.period = period
         self.calls = deque()
@@ -105,7 +104,7 @@ class TwelveDataRateLimiter:
                 self.calls.popleft()
 
             if len(self.calls) >= self.max_calls:
-                wait_for = self.period - (now - self.calls[0]) + 0.25
+                wait_for = self.period - (now - self.calls[0]) + 0.5
                 if wait_for > 0:
                     log.info("TwelveData rate guard: waiting %.1fs (limit %s/min)", wait_for, self.max_calls)
                     await asyncio.sleep(wait_for)
@@ -240,7 +239,7 @@ def load_universe(market):
         return []
 
 # =========================================================
-# MARKET SCHEDULE (ALWAYS ACTIVE)
+# 24/7 ACTIVE SCHEDULE
 # =========================================================
 
 def is_market_open(market):
@@ -556,7 +555,7 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
             ) as response:
 
                 if response.status == 429:
-                    await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
+                    await asyncio.sleep(15.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
 
                 if response.status >= 500:
@@ -649,7 +648,7 @@ def bot_details(market):
     return CRYPTO_BOT, CRYPTO_CHAT
 
 # =========================================================
-# SYMBOL UNIVERSES (NO Z->A SORT | FULL OTC EXCLUSION FOR US)
+# SYMBOL UNIVERSES (NO Z->A SORT | NO OTC IN US | USD/USDT ONLY)
 # =========================================================
 
 def is_otc_us_item(symbol, exchange, mic_code, name):
@@ -737,64 +736,54 @@ async def get_sa_symbols(session):
     for headers in headers_list:
         for endpoint in endpoints:
             for market in ("TASI", "NOMU", None):
-                offset = 0
-                while True:
-                    params = {"limit": 250, "offset": offset}
-                    if market:
-                        params["market"] = market
+                params = {"limit": 100, "offset": 0}
+                if market:
+                    params["market"] = market
 
-                    data = await get_json(session, endpoint, headers=headers, params=params)
-                    if not data:
-                        break
+                data = await get_json(session, endpoint, headers=headers, params=params)
+                if not data:
+                    continue
 
-                    if isinstance(data, dict):
-                        rows = (
-                            data.get("results")
-                            or data.get("data")
-                            or data.get("companies")
-                            or data.get("items")
-                            or []
+                if isinstance(data, dict):
+                    rows = (
+                        data.get("results")
+                        or data.get("data")
+                        or data.get("companies")
+                        or data.get("items")
+                        or []
+                    )
+                elif isinstance(data, list):
+                    rows = data
+                else:
+                    rows = []
+
+                for item in rows:
+                    if not isinstance(item, dict):
+                        continue
+                    symbol = str(
+                        item.get("symbol")
+                        or item.get("ticker")
+                        or item.get("code")
+                        or ""
+                    ).strip()
+
+                    if not symbol or symbol in seen:
+                        continue
+
+                    seen.add(symbol)
+                    symbols.append({
+                        "symbol": symbol,
+                        "name": (
+                            item.get("name_ar")
+                            or item.get("name_en")
+                            or item.get("name")
+                            or symbol
                         )
-                    elif isinstance(data, list):
-                        rows = data
-                    else:
-                        rows = []
+                    })
 
-                    if not rows:
-                        break
-
-                    for item in rows:
-                        if not isinstance(item, dict):
-                            continue
-                        symbol = str(
-                            item.get("symbol")
-                            or item.get("ticker")
-                            or item.get("code")
-                            or ""
-                        ).strip()
-
-                        if not symbol or symbol in seen:
-                            continue
-
-                        seen.add(symbol)
-                        symbols.append({
-                            "symbol": symbol,
-                            "name": (
-                                item.get("name_ar")
-                                or item.get("name_en")
-                                or item.get("name")
-                                or symbol
-                            )
-                        })
-
-                    offset += len(rows)
-                    total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
-                    if len(rows) < 250 or (total and offset >= total):
-                        break
-
-            if symbols:
-                log.info("Saudi symbols from SAHMK_API_KEY: %s", len(symbols))
-                return symbols
+                if symbols:
+                    log.info("Saudi symbols from SAHMK_API_KEY: %s", len(symbols))
+                    return symbols
 
     log.warning("No Saudi symbols returned from SAHMK_API_KEY")
     return []
@@ -819,12 +808,13 @@ async def get_crypto_symbols(session):
         if not sym or sym in seen:
             continue
 
-        quote = ""
         if "/" in sym:
             quote = sym.split("/", 1)[1].strip().upper()
-
-        if CRYPTO_QUOTES and quote and quote not in CRYPTO_QUOTES:
-            continue
+            if quote not in CRYPTO_QUOTES:
+                continue
+        else:
+            if not (sym.endswith("USDT") or sym.endswith("USD")):
+                continue
 
         seen.add(sym)
         symbols.append({
@@ -832,7 +822,7 @@ async def get_crypto_symbols(session):
             "name": item.get("name") or sym
         })
 
-    log.info("All crypto symbols (no Binance, natural order): %s", len(symbols))
+    log.info("Crypto symbols (USD & USDT only, natural order): %s", len(symbols))
     return symbols
 
 # =========================================================
@@ -866,7 +856,7 @@ async def us_bars(session, symbol, interval):
     factor = 2 if interval == "2h" else (4 if interval == "4h" else 1)
 
     end = datetime.now(timezone.utc)
-    days = 5 if api_interval in ("3m", "5m", "15m") else 30
+    days = 5 if api_interval in ("3m", "5m", "15m") else 25
 
     data = await get_json(
         session,
@@ -879,7 +869,7 @@ async def us_bars(session, symbol, interval):
             "start": (end - timedelta(days=days)).strftime("%Y-%m-%d"),
             "end": end.strftime("%Y-%m-%d"),
             "interval": api_interval,
-            "limit": 200
+            "limit": 120
         }
     )
 
@@ -912,7 +902,7 @@ async def sa_bars(session, symbol, interval):
     }
 
     api_interval, factor = interval_map.get(interval, ("15min", 1))
-    days = 7 if api_interval in ("1min", "5min") else 25
+    days = 7 if api_interval in ("1min", "5min") else 20
 
     data = await get_json(
         session,
@@ -922,7 +912,7 @@ async def sa_bars(session, symbol, interval):
             "interval": api_interval,
             "from": (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d"),
             "to": datetime.now().strftime("%Y-%m-%d"),
-            "limit": 200
+            "limit": 120
         }
     )
 
@@ -959,7 +949,7 @@ async def crypto_bars(session, symbol, interval):
         params={
             "symbol": symbol,
             "interval": api_interval,
-            "outputsize": 100,
+            "outputsize": 80,
             "apikey": TWELVE_KEY
         },
         use_td_limiter=True
@@ -1435,7 +1425,12 @@ async def scan_one(session, market, item):
     messages = []
     best_candidate = None
 
-    tfs = CRYPTO_TIMEFRAMES if market == "CRYPTO" else TIMEFRAMES
+    if market == "CRYPTO":
+        tfs = CRYPTO_TIMEFRAMES
+    elif market == "TASI":
+        tfs = TASI_TIMEFRAMES
+    else:
+        tfs = US_TIMEFRAMES
 
     tf_tasks = []
     for tf in tfs:
@@ -1505,8 +1500,15 @@ async def process_market(session, market, symbols):
         log.warning("%s universe empty", market)
         return
 
-    batch_len = CRYPTO_BATCH_SIZE if market == "CRYPTO" else BATCH_SIZE
-    workers_num = CRYPTO_WORKERS if market == "CRYPTO" else WORKERS
+    if market == "CRYPTO":
+        batch_len = CRYPTO_BATCH_SIZE
+        workers_num = CRYPTO_WORKERS
+    elif market == "TASI":
+        batch_len = TASI_BATCH_SIZE
+        workers_num = 1
+    else:
+        batch_len = US_BATCH_SIZE
+        workers_num = WORKERS
 
     start = get_cursor(market)
     end = min(start + batch_len, len(symbols))
@@ -1561,7 +1563,7 @@ async def process_market(session, market, symbols):
         if success:
             sent += 1
 
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(0.2)
 
     log.info(
         "%s scanned %s/%s | reports=%s | sent=%s",
@@ -1588,13 +1590,17 @@ async def main():
     ) as session:
 
         schedules = {
-            "US": "مستمر (جميع الأسهم الأمريكية - بدون OTC)",
-            "TASI": "مستمر (جميع الأسهم السعودي - من SAHMK_API_KEY)",
-            "CRYPTO": f"مستمر (جميع العملات - بدون Binance | حد {TD_RPM_LIMIT}/د)"
+            "US": "24 ساعة (الأسهم الأمريكية - بدون OTC)",
+            "TASI": "24 ساعة (السوق السعودي - SAHMK)",
+            "CRYPTO": "24 ساعة (العملات الرقمية - USD & USDT فقط)"
         }
 
         for market in ("US", "TASI", "CRYPTO"):
             token, chat = bot_details(market)
+            tfs_display = (
+                CRYPTO_TIMEFRAMES if market == "CRYPTO"
+                else (TASI_TIMEFRAMES if market == "TASI" else US_TIMEFRAMES)
+            )
 
             await telegram_text(
                 session,
@@ -1603,7 +1609,7 @@ async def main():
                 f"AI PRO MAX V12 ULTRA HD\n"
                 f"تم تشغيل بوت {market}\n"
                 f"نظام الفحص: {schedules[market]}\n"
-                f"الفواصل: {' | '.join(CRYPTO_TIMEFRAMES if market == 'CRYPTO' else TIMEFRAMES)}\n"
+                f"الفواصل: {' | '.join(tfs_display)}\n"
                 f"دورة الفحص: {SCAN_SECONDS} ثانية\n"
                 f"لوحات التداول: صور عالية الدقة\n"
                 f"تقييم الأفضلية: 10 إلى 100\n"
@@ -1621,7 +1627,7 @@ async def main():
 
         while True:
             try:
-                should_refresh = (last_refresh == 0) or (time.time() - last_refresh >= 21600)
+                should_refresh = (last_refresh == 0) or (time.time() - last_refresh >= 43200)
 
                 if should_refresh:
                     log.info("Refreshing market symbols")
