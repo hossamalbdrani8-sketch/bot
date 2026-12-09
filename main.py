@@ -6,7 +6,6 @@ import time
 import asyncio
 import logging
 import sqlite3
-import urllib.request
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -24,23 +23,22 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V12 — ULTRA HD TRADING TERMINAL (24/7)
-# 100% API KEYS ONLY: SIFTING_API_KEY + SAHMK_API_KEY + TWELVEDATA_API_KEY
-# ALL US (NO OTC) + ALL SAUDI (SAHMK) + ALL CRYPTO (USD & USDT)
+# AI PRO MAX V13 — CLEAN 24/7 ULTRA HD TERMINAL
+# US (NO OTC) + TASI (SAHMK) + CRYPTO (USD & USDT)
 # VOLUME + STRONG LIQUIDITY + PRE-PUMP (🟢) + DASHBOARDS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V12 ULTRA HD"
+VERSION = "V13 ULTRA HD"
 
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "8"))
-TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "5"))
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "6"))
 CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "1"))
 
 WORKERS = int(os.getenv("WORKERS", "4"))
 CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "1"))
-TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "6"))
+TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
@@ -49,7 +47,7 @@ US_TIMEFRAMES = ["15m", "1h", "4h"]
 TASI_TIMEFRAMES = ["15m", "1h", "4h"]
 CRYPTO_TIMEFRAMES = ["1h"]
 
-# المفاتيح الموجودة كما هي
+# المفاتيح كما هي
 SIFTING_KEY = os.getenv("SIFTING_API_KEY", "")
 SAHMK_KEY = os.getenv("SAHMK_API_KEY", "")
 TWELVE_KEY = os.getenv("TWELVEDATA_API_KEY", "")
@@ -73,11 +71,6 @@ TWELVE_API = "https://api.twelvedata.com"
 WIDTH = 2400
 HEIGHT = 3000
 
-NOTO_BOLD_URL = (
-    "https://github.com/google/fonts/raw/main/ofl/"
-    "notonaskharabic/NotoNaskhArabic%5Bwght%5D.ttf"
-)
-
 logging.basicConfig(
     level=logging.INFO,
     stream=sys.stdout,
@@ -86,11 +79,11 @@ logging.basicConfig(
 log = logging.getLogger("AIPROMAX")
 
 # =========================================================
-# TWELVE DATA STRICT RATE LIMITER
+# TWELVE DATA RATE LIMITER (MAX 8 REQ / 60s)
 # =========================================================
 
 class TwelveDataRateLimiter:
-    def __init__(self, max_calls=6, period=60.0):
+    def __init__(self, max_calls=8, period=60.0):
         self.max_calls = max(1, max_calls)
         self.period = period
         self.calls = deque()
@@ -103,9 +96,9 @@ class TwelveDataRateLimiter:
                 self.calls.popleft()
 
             if len(self.calls) >= self.max_calls:
-                wait_for = self.period - (now - self.calls[0]) + 0.5
+                wait_for = self.period - (now - self.calls[0]) + 0.3
                 if wait_for > 0:
-                    log.info("TwelveData rate guard: waiting %.1fs (limit %s/min)", wait_for, self.max_calls)
+                    log.info("TwelveData rate guard: waiting %.1fs (%s/min)", wait_for, self.max_calls)
                     await asyncio.sleep(wait_for)
 
             now_after = time.monotonic()
@@ -132,7 +125,7 @@ def db():
             timeframe TEXT,
             data TEXT,
             updated REAL,
-            PRIMARY KEY (market,symbol,timeframe)
+            PRIMARY KEY (market, symbol, timeframe)
         )
     """)
 
@@ -145,7 +138,7 @@ def db():
             target_price REAL,
             hit INTEGER DEFAULT 0,
             created REAL,
-            PRIMARY KEY (market,symbol,timeframe,target_no)
+            PRIMARY KEY (market, symbol, timeframe, target_no)
         )
     """)
 
@@ -188,10 +181,8 @@ def get_state(market, symbol, tf):
         (market, symbol, tf)
     ).fetchone()
     con.close()
-
     if not row:
         return {}
-
     try:
         return json.loads(row[0])
     except Exception:
@@ -201,17 +192,15 @@ def save_state(market, symbol, tf, data):
     con = db()
     con.execute("""
         INSERT INTO states VALUES(?,?,?,?,?)
-        ON CONFLICT(market,symbol,timeframe)
-        DO UPDATE SET data=excluded.data,updated=excluded.updated
+        ON CONFLICT(market, symbol, timeframe)
+        DO UPDATE SET data=excluded.data, updated=excluded.updated
     """, (market, symbol, tf, json.dumps(data), time.time()))
     con.commit()
     con.close()
 
 def get_cursor(market):
     con = db()
-    row = con.execute(
-        "SELECT position FROM cursors WHERE market=?", (market,)
-    ).fetchone()
+    row = con.execute("SELECT position FROM cursors WHERE market=?", (market,)).fetchone()
     con.close()
     return row[0] if row else 0
 
@@ -239,9 +228,7 @@ def save_universe(market, symbols):
 
 def load_universe(market):
     con = db()
-    row = con.execute(
-        "SELECT symbols_json FROM universes WHERE market=?", (market,)
-    ).fetchone()
+    row = con.execute("SELECT symbols_json FROM universes WHERE market=?", (market,)).fetchone()
     con.close()
     if not row:
         return []
@@ -260,7 +247,7 @@ def store_live_tick(market, symbol, o, h, l, c, v):
     con.execute("""
         DELETE FROM live_ticks
         WHERE market=? AND symbol=? AND ts NOT IN (
-            SELECT ts FROM live_ticks WHERE market=? AND symbol=? ORDER BY ts DESC LIMIT 240
+            SELECT ts FROM live_ticks WHERE market=? AND symbol=? ORDER BY ts DESC LIMIT 200
         )
     """, (market, symbol, market, symbol))
     con.commit()
@@ -285,41 +272,21 @@ def get_live_ticks_bars(market, symbol):
     } for r in rows]
 
 # =========================================================
-# 24/7 ACTIVE SCHEDULE
+# 24/7 SCHEDULE
 # =========================================================
 
 def is_market_open(market):
     return market in ("US", "TASI", "CRYPTO")
 
 # =========================================================
-# FONT AND IMAGE DESIGN
+# FONT & DASHBOARD IMAGE
 # =========================================================
-
-def ensure_noto_font():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    local_bold = os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf")
-    cache_bold = "/tmp/NotoNaskhArabic-Bold.ttf"
-
-    for candidate in (local_bold, cache_bold):
-        if os.path.exists(candidate) and os.path.getsize(candidate) > 10000:
-            return candidate
-
-    try:
-        urllib.request.urlretrieve(NOTO_BOLD_URL, cache_bold)
-        if os.path.exists(cache_bold) and os.path.getsize(cache_bold) > 10000:
-            return cache_bold
-    except Exception as exc:
-        log.warning("Could not download Noto Naskh Arabic font: %s", exc)
-
-    return None
 
 def load_font(size):
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    downloaded = ensure_noto_font()
-
     paths = [
         os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
-        downloaded or "",
+        "/tmp/NotoNaskhArabic-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
         "/usr/share/fonts/opentype/noto/NotoNaskhArabic-Bold.ttf",
         "/usr/local/share/fonts/NotoNaskhArabic-Bold.ttf",
@@ -329,41 +296,31 @@ def load_font(size):
         "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
     ]
-
     for path in paths:
         if path and os.path.exists(path):
             try:
                 return ImageFont.truetype(path, size)
             except Exception:
                 pass
-
     return ImageFont.load_default()
 
 def draw_rtl(draw, xy, text, font, fill, anchor="ra"):
-    draw.text(
-        xy,
-        rtl(text),
-        font=font,
-        fill=fill,
-        anchor=anchor
-    )
+    draw.text(xy, rtl(text), font=font, fill=fill, anchor=anchor)
 
 def money(value, market):
     currency = "SAR" if market == "TASI" else "USD"
-
     if value >= 100:
         decimals = 2
     elif value >= 1:
         decimals = 4
     else:
         decimals = 6
-
     return f"{value:,.{decimals}f} {currency}"
 
 def get_targets(market, symbol, tf):
     con = db()
     rows = con.execute("""
-        SELECT target_no,target_price,hit
+        SELECT target_no, target_price, hit
         FROM targets
         WHERE market=? AND symbol=? AND timeframe=?
         ORDER BY target_no
@@ -380,7 +337,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     section_font = load_font(68)
     data_font = load_font(54)
     target_font = load_font(50)
-
     title_font = load_font(82)
     badge_font = load_font(54)
     footer_font = load_font(50)
@@ -420,18 +376,11 @@ def create_dashboard(market, item, tf, result, events, hits):
     }.get(market, market)
 
     currency = "SAR" if market == "TASI" else "USD"
-
     price = result["price"]
     direction = "صاعد" if is_up else ("هابط" if is_down else "مستقر")
 
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
-        draw.rounded_rectangle(
-            (x1, y1, x2, y2),
-            radius=32,
-            fill=fill,
-            outline=outline,
-            width=width
-        )
+        draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
 
     panel_box(50, 35, WIDTH - 50, 205, fill=navy_header, outline=accent_border, width=4)
     draw.text((WIDTH - 95, 120), "AI PRO MAX", font=title_font, fill=white, anchor="rm")
@@ -443,7 +392,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     name = str(item.get("name", symbol))
 
     draw_rtl(draw, (WIDTH - 95, 305), f"{name} ({symbol})", symbol_font, white, anchor="ra")
-
     draw.rounded_rectangle((95, 290, 520, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
     draw_rtl(draw, (307, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
 
@@ -492,7 +440,7 @@ def create_dashboard(market, item, tf, result, events, hits):
 
     metrics = [
         ("الفوليوم", f"{result['volume']:,.0f}", white, False),
-        ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.5 else white, False),
+        ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.4 else white, False),
         ("RSI", f"{result['rsi']:.2f}" if result["rsi"] is not None else "--", green if (result["rsi"] and result["rsi"] >= 20) else white, False),
         ("VWAP", f"{result['vwap']:.4f}" if result["vwap"] is not None else "--", white, False),
         ("قوة المشترين", f"{result['buyer_proxy']:.1f}%", green if result["buyer_proxy"] >= 50 else red, False),
@@ -506,7 +454,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     for idx, (label, val_str, val_color, is_arabic_val) in enumerate(metrics):
         row = idx // 3
         col = idx % 3
-
         box_x2 = start_x_right - col * (col_widths + col_gap)
         box_x1 = box_x2 - col_widths
         box_y1 = 970 + row * 225
@@ -537,7 +484,6 @@ def create_dashboard(market, item, tf, result, events, hits):
     draw_rtl(draw, (WIDTH - 95, 1872), "الأهداف العشرون (1 - 20)", section_font, gold, anchor="ra")
 
     targets = get_targets(market, symbol, tf)
-
     if targets:
         col_w = 1120
         col_gap_t = 60
@@ -547,7 +493,6 @@ def create_dashboard(market, item, tf, result, events, hits):
         for idx, (number, target_price, hit) in enumerate(targets[:20]):
             col = idx // 10
             row = idx % 10
-
             x2 = (WIDTH - 95) - col * (col_w + col_gap_t)
             x1 = x2 - col_w
             y1 = base_y + row * row_h
@@ -564,22 +509,21 @@ def create_dashboard(market, item, tf, result, events, hits):
         draw_rtl(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", data_font, muted, anchor="ra")
 
     draw.line((65, 2875, WIDTH - 65, 2875), fill=navy_border, width=3)
-    draw.text((WIDTH - 95, 2925), "AI PRO MAX V12 ULTRA HD", font=footer_font, fill=accent_main, anchor="rm")
+    draw.text((WIDTH - 95, 2925), "AI PRO MAX V13 ULTRA HD", font=footer_font, fill=accent_main, anchor="rm")
     draw.text((95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), font=footer_font, fill=muted, anchor="lm")
 
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
     output.seek(0)
     output.name = f"{symbol}_{tf}.png"
-
     return output
 
 # =========================================================
-# HTTP
+# HTTP & TELEGRAM
 # =========================================================
 
 DEFAULT_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "User-Agent": "AI-PRO-MAX/13.0",
     "Accept": "application/json,text/plain,*/*"
 }
 
@@ -599,32 +543,23 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 params=params,
                 timeout=aiohttp.ClientTimeout(total=12)
             ) as response:
-
                 if response.status == 429:
-                    await asyncio.sleep(15.0 if use_td_limiter else 1.5 * (attempt + 1))
+                    await asyncio.sleep(10.0 if use_td_limiter else 1.5 * (attempt + 1))
                     continue
-
                 if response.status >= 500:
                     await asyncio.sleep(1.0 * (attempt + 1))
                     continue
-
                 if response.status >= 400:
                     return None
-
                 return await response.json(content_type=None)
-
         except Exception:
             await asyncio.sleep(0.8 * (attempt + 1))
-
     return None
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
-        log.error("Telegram token/chat missing")
         return False
-
     url = f"{TELEGRAM_API}/bot{token}/sendMessage"
-
     for start in range(0, len(message), 3900):
         try:
             async with session.post(
@@ -636,52 +571,30 @@ async def telegram_text(session, token, chat, message):
                 },
                 timeout=aiohttp.ClientTimeout(total=20)
             ) as response:
-
                 data = await response.json(content_type=None)
-
                 if response.status != 200 or not data.get("ok"):
                     log.error("Telegram text error: %s", data)
                     return False
-
         except Exception as exc:
             log.exception("Telegram error: %s", exc)
             return False
-
     return True
 
 async def telegram_photo(session, token, chat, photo, caption):
     if not token or not chat:
-        log.error("Telegram photo credentials missing")
         return False
-
     url = f"{TELEGRAM_API}/bot{token}/sendPhoto"
-
     form = aiohttp.FormData()
     form.add_field("chat_id", str(chat))
     form.add_field("caption", caption[:1000])
-    form.add_field(
-        "photo",
-        photo,
-        filename="AI_PRO_MAX.png",
-        content_type="image/png"
-    )
-
+    form.add_field("photo", photo, filename="AI_PRO_MAX.png", content_type="image/png")
     try:
-        async with session.post(
-            url,
-            data=form,
-            timeout=aiohttp.ClientTimeout(total=30)
-        ) as response:
-
+        async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=30)) as response:
             data = await response.json(content_type=None)
-
             if response.status != 200 or not data.get("ok"):
                 log.error("Telegram photo error: %s", data)
                 return False
-
-            log.info("IMAGE SENT SUCCESS")
             return True
-
     except Exception as exc:
         log.exception("Photo send error: %s", exc)
         return False
@@ -694,7 +607,7 @@ def bot_details(market):
     return CRYPTO_BOT, CRYPTO_CHAT
 
 # =========================================================
-# SYMBOL UNIVERSES (100% API KEYS — NO HARDCODED LISTS)
+# UNIVERSES (PRESERVING NATURAL ORDER | NO OTC IN US | USD/USDT)
 # =========================================================
 
 def is_otc_us_item(symbol, exchange, mic_code, name):
@@ -702,7 +615,6 @@ def is_otc_us_item(symbol, exchange, mic_code, name):
     ex = exchange.upper()
     mic = mic_code.upper()
     nm = name.upper()
-
     if "OTC" in ex or "OTC" in mic or "PINK" in ex or "QB" in ex or "QX" in ex:
         return True
     if "OVER THE COUNTER" in nm or "OTC MARKETS" in nm:
@@ -722,14 +634,9 @@ async def get_us_symbols(session):
             f"{SIFTING_API}/v1/ref/stocks",
             f"{SIFTING_API}/v1/symbols"
         ):
-            data = await get_json(
-                session,
-                endpoint,
-                headers={"X-API-Key": SIFTING_KEY}
-            )
+            data = await get_json(session, endpoint, headers={"X-API-Key": SIFTING_KEY})
             if not data:
                 continue
-
             rows = data if isinstance(data, list) else (data.get("data") or data.get("results") or [])
             for item in rows:
                 if not isinstance(item, dict):
@@ -738,19 +645,16 @@ async def get_us_symbols(session):
                 exchange = str(item.get("exchange") or item.get("primary_exchange") or "").strip().upper()
                 mic_code = str(item.get("mic_code") or item.get("mic") or "").strip().upper()
                 name = str(item.get("name") or symbol).strip()
-
                 if not symbol or symbol in seen:
                     continue
                 if exchange and exchange not in allowed:
                     continue
                 if is_otc_us_item(symbol, exchange, mic_code, name):
                     continue
-
                 seen.add(symbol)
                 symbols.append({"symbol": symbol, "name": name or symbol})
-
             if symbols:
-                log.info("US symbols from SIFTING_API_KEY (no OTC): %s", len(symbols))
+                log.info("US symbols (Sifting, no OTC): %s", len(symbols))
                 return symbols
 
     if TWELVE_KEY:
@@ -769,7 +673,6 @@ async def get_us_symbols(session):
                 country = str(item.get("country", "")).strip().lower()
                 currency = str(item.get("currency", "")).strip().upper()
                 name = str(item.get("name", symbol)).strip()
-
                 if not symbol or symbol in seen:
                     continue
                 if country not in ("united states", "usa", "us"):
@@ -778,7 +681,6 @@ async def get_us_symbols(session):
                     continue
                 if is_otc_us_item(symbol, exchange, mic_code, name):
                     continue
-
                 seen.add(symbol)
                 symbols.append({"symbol": symbol, "name": name or symbol})
 
@@ -787,34 +689,28 @@ async def get_us_symbols(session):
 
 async def get_sa_symbols(session):
     if not SAHMK_KEY:
-        log.error("SAHMK_API_KEY missing")
         return []
 
     symbols = []
     seen = set()
-
     headers_variants = [
         {"X-API-Key": SAHMK_KEY},
         {"Authorization": f"Bearer {SAHMK_KEY}"},
         {"Authorization": f"Api-Key {SAHMK_KEY}"},
         {"api-key": SAHMK_KEY}
     ]
-
     endpoints = [
         f"{SAHMK_API}/companies/",
         f"{SAHMK_API}/companies",
         f"{SAHMK_API}/stocks/",
         f"{SAHMK_API}/stocks",
-        f"{SAHMK_API}/symbols/",
-        f"{SAHMK_API}/market/summary/"
+        f"{SAHMK_API}/symbols/"
     ]
 
     for headers in headers_variants:
         for endpoint in endpoints:
             offset = 0
             page_size = 100
-            found_on_endpoint = False
-
             for _ in range(10):
                 data = await get_json(
                     session,
@@ -824,7 +720,6 @@ async def get_sa_symbols(session):
                 )
                 if not data:
                     break
-
                 if isinstance(data, dict):
                     rows = (
                         data.get("results")
@@ -838,52 +733,34 @@ async def get_sa_symbols(session):
                     rows = data
                 else:
                     rows = []
-
                 if not rows:
                     break
 
-                found_on_endpoint = True
-                before_count = len(symbols)
-
+                before = len(symbols)
                 for item in rows:
                     if not isinstance(item, dict):
                         continue
-                    symbol = str(
-                        item.get("symbol")
-                        or item.get("ticker")
-                        or item.get("code")
-                        or ""
-                    ).strip()
-
+                    symbol = str(item.get("symbol") or item.get("ticker") or item.get("code") or "").strip()
                     if not symbol or symbol in seen:
                         continue
-
                     seen.add(symbol)
                     symbols.append({
                         "symbol": symbol,
-                        "name": (
-                            item.get("name_ar")
-                            or item.get("name_en")
-                            or item.get("name")
-                            or symbol
-                        )
+                        "name": item.get("name_ar") or item.get("name_en") or item.get("name") or symbol
                     })
 
-                if len(symbols) == before_count or len(rows) < page_size:
+                if len(symbols) == before or len(rows) < page_size:
                     break
-
                 offset += page_size
 
-            if found_on_endpoint and symbols:
-                log.info("ALL Saudi symbols loaded from SAHMK_API_KEY: %s", len(symbols))
+            if symbols:
+                log.info("SAUDI symbols (SAHMK): %s", len(symbols))
                 return symbols
 
-    log.error("Could not fetch Saudi symbols from SAHMK_API_KEY")
     return []
 
 async def get_crypto_symbols(session):
     if not TWELVE_KEY:
-        log.error("TWELVEDATA_API_KEY missing")
         return []
 
     data = await get_json(
@@ -892,7 +769,6 @@ async def get_crypto_symbols(session):
         params={"apikey": TWELVE_KEY, "format": "JSON"},
         use_td_limiter=True
     )
-
     rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
     symbols = []
     seen = set()
@@ -901,7 +777,6 @@ async def get_crypto_symbols(session):
         sym = str(item.get("symbol", "")).strip().upper()
         if not sym or sym in seen:
             continue
-
         if "/" in sym:
             quote = sym.split("/", 1)[1].strip().upper()
             if quote not in CRYPTO_QUOTES:
@@ -909,24 +784,19 @@ async def get_crypto_symbols(session):
         else:
             if not (sym.endswith("USDT") or sym.endswith("USD")):
                 continue
-
         seen.add(sym)
-        symbols.append({
-            "symbol": sym,
-            "name": item.get("name") or sym
-        })
+        symbols.append({"symbol": sym, "name": item.get("name") or sym})
 
-    log.info("ALL Crypto symbols (USD & USDT) loaded from TWELVEDATA_API_KEY: %s", len(symbols))
+    log.info("CRYPTO symbols (USD & USDT): %s", len(symbols))
     return symbols
 
 # =========================================================
-# MARKET DATA (100% API KEYS)
+# BARS FETCHING
 # =========================================================
 
 def aggregate_bars(bars, factor):
     if factor <= 1 or not bars:
         return bars
-
     merged = []
     for i in range(0, len(bars), factor):
         chunk = bars[i:i + factor]
@@ -943,82 +813,61 @@ def aggregate_bars(bars, factor):
     return merged
 
 async def us_bars(session, symbol, interval):
-    if SIFTING_KEY:
-        api_interval = "1h" if interval in ("2h", "4h") else interval
-        factor = 2 if interval == "2h" else (4 if interval == "4h" else 1)
+    if not SIFTING_KEY:
+        return []
+    api_interval = "1h" if interval in ("2h", "4h") else interval
+    factor = 2 if interval == "2h" else (4 if interval == "4h" else 1)
+    end = datetime.now(timezone.utc)
+    days = 5 if api_interval in ("3m", "5m", "15m") else 25
 
-        end = datetime.now(timezone.utc)
-        days = 5 if api_interval in ("3m", "5m", "15m") else 25
+    data = await get_json(
+        session,
+        f"{SIFTING_API}/v1/hist/stocks/{symbol}/bars",
+        headers={"X-API-Key": SIFTING_KEY, "Accept-Encoding": "gzip"},
+        params={
+            "start": (end - timedelta(days=days)).strftime("%Y-%m-%d"),
+            "end": end.strftime("%Y-%m-%d"),
+            "interval": api_interval,
+            "limit": 120
+        }
+    )
+    if data:
+        bars = [{
+            "open": float(x["o"]),
+            "high": float(x["h"]),
+            "low": float(x["l"]),
+            "close": float(x["c"]),
+            "volume": float(x["v"]),
+            "time": x.get("t")
+        } for x in data.get("data", []) if all(k in x for k in ("o", "h", "l", "c", "v"))]
+        agg = aggregate_bars(bars, factor)
+        if len(agg) >= 30:
+            return agg
 
-        data = await get_json(
-            session,
-            f"{SIFTING_API}/v1/hist/stocks/{symbol}/bars",
-            headers={
-                "X-API-Key": SIFTING_KEY,
-                "Accept-Encoding": "gzip"
-            },
-            params={
-                "start": (end - timedelta(days=days)).strftime("%Y-%m-%d"),
-                "end": end.strftime("%Y-%m-%d"),
-                "interval": api_interval,
-                "limit": 120
-            }
-        )
-
-        if data:
-            bars = [{
-                "open": float(x["o"]),
-                "high": float(x["h"]),
-                "low": float(x["l"]),
-                "close": float(x["c"]),
-                "volume": float(x["v"]),
-                "time": x.get("t")
-            } for x in data.get("data", [])
-                if all(k in x for k in ("o", "h", "l", "c", "v"))]
-
-            agg = aggregate_bars(bars, factor)
-            if len(agg) >= 30:
-                return agg
-
-        # قراءة السعر اللحظي من Sifting عند عدم توفر الشموع التاريخية
-        quote = await get_json(
-            session,
-            f"{SIFTING_API}/v1/stocks/{symbol}/quote",
-            headers={"X-API-Key": SIFTING_KEY}
-        )
-        if isinstance(quote, dict):
-            q = quote.get("data") if isinstance(quote.get("data"), dict) else quote
-            last_p = q.get("price") or q.get("close") or q.get("last")
-            if last_p:
-                p = float(last_p)
-                o = float(q.get("open") or p)
-                h = float(q.get("high") or p)
-                l = float(q.get("low") or p)
-                v = float(q.get("volume") or 0)
-                store_live_tick("US", symbol, o, h, l, p, v)
-                ticks = get_live_ticks_bars("US", symbol)
-                if len(ticks) >= 30:
-                    return ticks
-
+    quote = await get_json(session, f"{SIFTING_API}/v1/stocks/{symbol}/quote", headers={"X-API-Key": SIFTING_KEY})
+    if isinstance(quote, dict):
+        q = quote.get("data") if isinstance(quote.get("data"), dict) else quote
+        last_p = q.get("price") or q.get("close") or q.get("last")
+        if last_p:
+            p = float(last_p)
+            store_live_tick(
+                "US", symbol,
+                q.get("open") or p, q.get("high") or p, q.get("low") or p, p, q.get("volume") or 0
+            )
+            ticks = get_live_ticks_bars("US", symbol)
+            if len(ticks) >= 30:
+                return ticks
     return []
 
 async def sa_bars(session, symbol, interval):
     if not SAHMK_KEY:
         return []
-
     clean_sym = symbol.replace(".SR", "").strip()
     headers = {"X-API-Key": SAHMK_KEY}
-
-    interval_map = {
-        "15m": ("15min", 1),
-        "1h": ("60min", 1),
-        "4h": ("60min", 4)
-    }
-
+    interval_map = {"15m": ("15min", 1), "1h": ("60min", 1), "4h": ("60min", 4)}
     api_interval, factor = interval_map.get(interval, ("15min", 1))
     days = 7 if api_interval == "15min" else 20
 
-    # 1) محاولة جلب الشموع التاريخية من SAHMK_API_KEY
     data = await get_json(
         session,
         f"{SAHMK_API}/historical/{clean_sym}/",
@@ -1030,7 +879,6 @@ async def sa_bars(session, symbol, interval):
             "limit": 120
         }
     )
-
     if data:
         rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         bars = [{
@@ -1040,14 +888,11 @@ async def sa_bars(session, symbol, interval):
             "close": float(x["close"]),
             "volume": float(x["volume"]),
             "time": x.get("date")
-        } for x in rows
-            if all(k in x for k in ("open", "high", "low", "close", "volume"))]
-
+        } for x in rows if all(k in x for k in ("open", "high", "low", "close", "volume"))]
         agg = aggregate_bars(bars, factor)
         if len(agg) >= 30:
             return agg
 
-    # 2) جلب السعر والحجم الحي من SAHMK_API_KEY وتخزينه لبناء الشموع الحية
     for endpoint in (
         f"{SAHMK_API}/companies/{clean_sym}/",
         f"{SAHMK_API}/stocks/{clean_sym}/",
@@ -1060,11 +905,14 @@ async def sa_bars(session, symbol, interval):
         last_p = q.get("price") or q.get("close") or q.get("last_price") or q.get("current_price")
         if last_p:
             p = float(last_p)
-            o = float(q.get("open") or q.get("open_price") or p)
-            h = float(q.get("high") or q.get("high_price") or p)
-            l = float(q.get("low") or q.get("low_price") or p)
-            v = float(q.get("volume") or q.get("traded_volume") or 0)
-            store_live_tick("TASI", clean_sym, o, h, l, p, v)
+            store_live_tick(
+                "TASI", clean_sym,
+                q.get("open") or q.get("open_price") or p,
+                q.get("high") or q.get("high_price") or p,
+                q.get("low") or q.get("low_price") or p,
+                p,
+                q.get("volume") or q.get("traded_volume") or 0
+            )
             break
 
     ticks = get_live_ticks_bars("TASI", clean_sym)
@@ -1073,26 +921,15 @@ async def sa_bars(session, symbol, interval):
 async def crypto_bars(session, symbol, interval):
     if not TWELVE_KEY:
         return []
-
-    td_interval_map = {
-        "15m": ("15min", 1),
-        "1h": ("1h", 1),
-        "4h": ("4h", 1)
-    }
+    td_interval_map = {"15m": ("15min", 1), "1h": ("1h", 1), "4h": ("4h", 1)}
     api_interval, factor = td_interval_map.get(interval, ("1h", 1))
 
     data = await get_json(
         session,
         f"{TWELVE_API}/time_series",
-        params={
-            "symbol": symbol,
-            "interval": api_interval,
-            "outputsize": 80,
-            "apikey": TWELVE_KEY
-        },
+        params={"symbol": symbol, "interval": api_interval, "outputsize": 80, "apikey": TWELVE_KEY},
         use_td_limiter=True
     )
-
     values = data.get("values", []) if isinstance(data, dict) else []
     if not values:
         return []
@@ -1110,104 +947,61 @@ async def crypto_bars(session, symbol, interval):
             })
         except Exception:
             continue
-
     return aggregate_bars(bars, factor)
 
 # =========================================================
-# TECHNICAL ANALYSIS, LIQUIDITY & PRE-PUMP (10 - 100)
+# INDICATORS, LIQUIDITY & PRE-PUMP (🟢)
 # =========================================================
 
 def ema(values, period):
     if len(values) < period:
         return None
-
     alpha = 2 / (period + 1)
     result = sum(values[:period]) / period
-
     for value in values[period:]:
         result = alpha * value + (1 - alpha) * result
-
     return result
 
 def rsi(values, period=14):
     if len(values) < period + 1:
         return None
-
-    gains = []
-    losses = []
-
+    gains, losses = [], []
     for i in range(1, len(values)):
         diff = values[i] - values[i - 1]
         gains.append(max(diff, 0))
         losses.append(max(-diff, 0))
-
     avg_gain = sum(gains[:period]) / period
     avg_loss = sum(losses[:period]) / period
-
     for i in range(period, len(gains)):
         avg_gain = (avg_gain * (period - 1) + gains[i]) / period
         avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-
     if avg_loss == 0:
         return 100.0
-
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
+    return 100 - (100 / (1 + (avg_gain / avg_loss)))
 
 def atr(bars, period=14):
     if len(bars) < period + 1:
         return None
-
     trs = []
-
     for i in range(1, len(bars)):
-        current = bars[i]
-        previous = bars[i - 1]
-
-        trs.append(max(
-            current["high"] - current["low"],
-            abs(current["high"] - previous["close"]),
-            abs(current["low"] - previous["close"])
-        ))
-
+        cur, prev = bars[i], bars[i - 1]
+        trs.append(max(cur["high"] - cur["low"], abs(cur["high"] - prev["close"]), abs(cur["low"] - prev["close"])))
     return sum(trs[-period:]) / min(period, len(trs))
 
 def vwap(bars, tf="15m"):
-    window = {
-        "3m": 50,
-        "5m": 48,
-        "15m": 32,
-        "1h": 24,
-        "2h": 20,
-        "4h": 18
-    }.get(tf, 30)
-
+    window = {"3m": 50, "5m": 48, "15m": 32, "1h": 24, "2h": 20, "4h": 18}.get(tf, 30)
     recent = bars[-window:]
     total_volume = sum(x["volume"] for x in recent)
-
     if total_volume <= 0:
         return None
-
-    total = sum(
-        ((x["high"] + x["low"] + x["close"]) / 3) * x["volume"]
-        for x in recent
-    )
-
+    total = sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent)
     return total / total_volume
 
 def weekly_candles_count(tf):
-    return {
-        "3m": 220,
-        "5m": 200,
-        "15m": 160,
-        "1h": 100,
-        "2h": 60,
-        "4h": 42
-    }.get(tf, 60)
+    return {"3m": 220, "5m": 200, "15m": 160, "1h": 100, "2h": 60, "4h": 42}.get(tf, 60)
 
 def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumulation):
     liq = 0.0
-
     if volume_ratio >= 3.0:
         liq += 40
     elif volume_ratio >= 2.0:
@@ -1226,7 +1020,6 @@ def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumula
 
     if current_vwap and price >= current_vwap:
         liq += 15
-
     if accumulation:
         liq += 15
 
@@ -1236,7 +1029,6 @@ def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumula
 
 def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly, pre_pump):
     score = 10
-
     if volume_ratio >= 2.5:
         score += 25
     elif volume_ratio >= 1.8:
@@ -1258,14 +1050,12 @@ def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_
 
     if current_vwap and price >= current_vwap:
         score += 10
-
     if accumulation:
         score += 7
     if near_weekly:
         score += 8
     if pre_pump:
         score += 10
-
     if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 60):
         score += 5
 
@@ -1277,14 +1067,12 @@ def analyze(bars, tf="15m"):
 
     closes = [x["close"] for x in bars]
     volumes = [x["volume"] for x in bars]
-
     price = closes[-1]
     previous = closes[-2]
 
     current_rsi = rsi(closes)
     current_atr = atr(bars)
     current_vwap = vwap(bars, tf)
-
     emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
 
     avg_volume = sum(volumes[-21:-1]) / 20
@@ -1300,22 +1088,11 @@ def analyze(bars, tf="15m"):
     dist_to_weekly = ((weekly_resistance - price) / weekly_resistance) * 100 if weekly_resistance > 0 else 999
     near_weekly_breakout = (0 < dist_to_weekly <= 4.0) and (price >= previous)
 
-    recent_range = (
-        max(x["high"] for x in bars[-8:])
-        - min(x["low"] for x in bars[-8:])
-    )
-
-    accumulation = (
-        current_atr is not None
-        and recent_range <= current_atr * 2.5
-        and volume_ratio >= 1.1
-    )
+    recent_range = max(x["high"] for x in bars[-8:]) - min(x["low"] for x in bars[-8:])
+    accumulation = (current_atr is not None and recent_range <= current_atr * 2.5 and volume_ratio >= 1.1)
 
     candle_range = max(bars[-1]["high"] - bars[-1]["low"], 1e-9)
-
-    buyer_proxy = (
-        (bars[-1]["close"] - bars[-1]["low"]) / candle_range
-    ) * 100
+    buyer_proxy = ((bars[-1]["close"] - bars[-1]["low"]) / candle_range) * 100
 
     liquidity_score, strong_liquidity = calculate_liquidity(
         price, volume_ratio, buyer_proxy, current_vwap, accumulation
@@ -1358,69 +1135,49 @@ def analyze(bars, tf="15m"):
     }
 
 # =========================================================
-# TARGETS 1-20
+# TARGETS 1-20 & EVENTS
 # =========================================================
 
 def create_targets(market, symbol, tf, price, current_atr):
     if not current_atr or current_atr <= 0:
         return
-
     con = db()
-
-    existing = con.execute("""
-        SELECT COUNT(*) FROM targets
-        WHERE market=? AND symbol=? AND timeframe=?
-    """, (market, symbol, tf)).fetchone()[0]
-
+    existing = con.execute(
+        "SELECT COUNT(*) FROM targets WHERE market=? AND symbol=? AND timeframe=?",
+        (market, symbol, tf)
+    ).fetchone()[0]
     if existing:
         con.close()
         return
-
     for number in range(1, 21):
         target_price = price + current_atr * 0.5 * number
-
-        con.execute("""
-            INSERT OR IGNORE INTO targets
-            VALUES(?,?,?,?,?,?,?)
-        """, (
-            market, symbol, tf, number,
-            target_price, 0, time.time()
-        ))
-
+        con.execute(
+            "INSERT OR IGNORE INTO targets VALUES(?,?,?,?,?,?,?)",
+            (market, symbol, tf, number, target_price, 0, time.time())
+        )
     con.commit()
     con.close()
 
 def update_targets(market, symbol, tf, high):
     con = db()
-
-    rows = con.execute("""
-        SELECT target_no,target_price FROM targets
-        WHERE market=? AND symbol=? AND timeframe=? AND hit=0
-        ORDER BY target_no
-    """, (market, symbol, tf)).fetchall()
-
+    rows = con.execute(
+        "SELECT target_no, target_price FROM targets WHERE market=? AND symbol=? AND timeframe=? AND hit=0 ORDER BY target_no",
+        (market, symbol, tf)
+    ).fetchall()
     hits = []
-
     for number, target_price in rows:
         if high >= target_price:
-            con.execute("""
-                UPDATE targets SET hit=1
-                WHERE market=? AND symbol=? AND timeframe=? AND target_no=?
-            """, (market, symbol, tf, number))
-
+            con.execute(
+                "UPDATE targets SET hit=1 WHERE market=? AND symbol=? AND timeframe=? AND target_no=?",
+                (market, symbol, tf, number)
+            )
             hits.append((number, target_price))
-
     con.commit()
     con.close()
     return hits
 
-# =========================================================
-# SIGNAL ENGINE
-# =========================================================
-
 def signal_events(market, symbol, tf, result, item_name=""):
     old = get_state(market, symbol, tf)
-
     price = result["price"]
     current_rsi = result["rsi"]
     events = []
@@ -1454,24 +1211,10 @@ def signal_events(market, symbol, tf, result, item_name=""):
     for period, value in result["ema"].items():
         if value is None:
             continue
-
         was_above = old_ema.get(str(period))
         is_above = price >= value
-
         if was_above is not None and was_above != is_above:
-            if is_above:
-                events.append(f"اختراق EMA{period} للأعلى")
-            else:
-                events.append(f"كسر EMA{period} للأسفل")
-
-    if current_rsi is not None:
-        old_rsi = old.get("rsi")
-
-        if old_rsi is not None:
-            if old_rsi < 20 <= current_rsi:
-                events.append("RSI اخترق منطقة 20 للأعلى")
-            if old_rsi < 100 <= current_rsi:
-                events.append("RSI اخترق منطقة 100 للأعلى")
+            events.append(f"اختراق EMA{period} للأعلى" if is_above else f"كسر EMA{period} للأسفل")
 
     if result["volume_ratio"] >= 1.35:
         events.append(f"نشاط حجم مرتفع ({result['volume_ratio']:.2f}x)")
@@ -1479,25 +1222,15 @@ def signal_events(market, symbol, tf, result, item_name=""):
     if result["accumulation"] and not old.get("accumulation", False):
         events.append("احتمال تجميع سعري")
 
-    if (
-        result["vwap"]
-        and old.get("price", price) < result["vwap"] <= price
-    ):
+    if result["vwap"] and old.get("price", price) < result["vwap"] <= price:
         events.append("اختراق VWAP للأعلى")
-
-    elif (
-        result["vwap"]
-        and old.get("price", price) > result["vwap"] >= price
-    ):
+    elif result["vwap"] and old.get("price", price) > result["vwap"] >= price:
         events.append("كسر VWAP للأسفل")
 
     save_state(market, symbol, tf, {
         "price": price,
         "rsi": current_rsi,
-        "ema": {
-            str(k): (price >= v if v is not None else None)
-            for k, v in result["ema"].items()
-        },
+        "ema": {str(k): (price >= v if v is not None else None) for k, v in result["ema"].items()},
         "volume_ratio": result["volume_ratio"],
         "accumulation": result["accumulation"],
         "near_weekly_breakout": result["near_weekly_breakout"],
@@ -1505,18 +1238,15 @@ def signal_events(market, symbol, tf, result, item_name=""):
         "pre_pump": result.get("pre_pump", False),
         "name": item_name
     })
-
     return events
 
 # =========================================================
-# SEND DASHBOARD
+# SCAN & SEND
 # =========================================================
 
 async def send_dashboard(session, market, item, tf, result, events, hits):
     token, chat = bot_details(market)
-
     if not token or not chat:
-        log.error("%s: Telegram credentials missing", market)
         return False
 
     pre_pump_line = "🟢 وميض: تنبيه قبل بمب قوي — سيولة قوية\n" if result.get("pre_pump") else ""
@@ -1526,7 +1256,7 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
     hits_line = f"الأهداف المحققة: {', '.join(f'هدف {n}' for n, _ in hits)}\n" if hits else ""
 
     caption = (
-        f"AI PRO MAX V12 | {market}\n"
+        f"AI PRO MAX V13 | {market}\n"
         f"{item['symbol']} | الفاصل: {tf}\n"
         f"⭐ تقييم الأفضلية: {result['score']} / 100\n"
         f"{pre_pump_line}"
@@ -1539,34 +1269,18 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
     ).strip()
 
     try:
-        photo = create_dashboard(
-            market, item, tf, result, events, hits
-        )
-
-        return await telegram_photo(
-            session, token, chat, photo, caption
-        )
-
+        photo = create_dashboard(market, item, tf, result, events, hits)
+        return await telegram_photo(session, token, chat, photo, caption)
     except Exception as exc:
         log.exception("Dashboard error: %s", exc)
         return await telegram_text(session, token, chat, caption)
-
-# =========================================================
-# SCAN ONE SYMBOL
-# =========================================================
 
 async def scan_one(session, market, item):
     symbol = item["symbol"]
     messages = []
     best_candidate = None
 
-    if market == "CRYPTO":
-        tfs = CRYPTO_TIMEFRAMES
-    elif market == "TASI":
-        tfs = TASI_TIMEFRAMES
-    else:
-        tfs = US_TIMEFRAMES
-
+    tfs = CRYPTO_TIMEFRAMES if market == "CRYPTO" else (TASI_TIMEFRAMES if market == "TASI" else US_TIMEFRAMES)
     tf_tasks = []
     for tf in tfs:
         if market == "US":
@@ -1576,36 +1290,21 @@ async def scan_one(session, market, item):
         else:
             tf_tasks.append((tf, crypto_bars(session, symbol, tf)))
 
-    bars_results = await asyncio.gather(
-        *(coro for _, coro in tf_tasks),
-        return_exceptions=True
-    )
+    bars_results = await asyncio.gather(*(coro for _, coro in tf_tasks), return_exceptions=True)
 
     for (tf, _), bars in zip(tf_tasks, bars_results):
         try:
             if isinstance(bars, Exception) or not bars or len(bars) < 30:
                 continue
-
             result = analyze(bars, tf)
-
             if not result:
                 continue
-
             if market == "US" and result["price"] < US_MIN_PRICE:
                 continue
 
-            create_targets(
-                market, symbol, tf,
-                result["price"], result["atr"]
-            )
-
-            hits = update_targets(
-                market, symbol, tf, bars[-1]["high"]
-            )
-
-            events = signal_events(
-                market, symbol, tf, result, item.get("name", symbol)
-            )
+            create_targets(market, symbol, tf, result["price"], result["atr"])
+            hits = update_targets(market, symbol, tf, bars[-1]["high"])
+            events = signal_events(market, symbol, tf, result, item.get("name", symbol))
 
             candidate_tuple = (item, tf, result, events, hits)
             if best_candidate is None or result["score"] > best_candidate[2]["score"]:
@@ -1613,43 +1312,25 @@ async def scan_one(session, market, item):
 
             if events or hits or result.get("pre_pump") or result.get("strong_liquidity"):
                 messages.append(candidate_tuple)
-
         except Exception as exc:
-            log.exception(
-                "Scan error %s %s %s: %s",
-                market, symbol, tf, exc
-            )
+            log.exception("Scan error %s %s %s: %s", market, symbol, tf, exc)
 
     return messages, best_candidate
 
-# =========================================================
-# MARKET PROCESSING (PRESERVING NATURAL ORDER)
-# =========================================================
-
 async def process_market(session, market, symbols):
-    if not is_market_open(market):
-        log.info("%s closed by schedule", market)
-        return
-
-    if not symbols:
-        log.warning("%s universe empty", market)
+    if not is_market_open(market) or not symbols:
         return
 
     if market == "CRYPTO":
-        batch_len = CRYPTO_BATCH_SIZE
-        workers_num = CRYPTO_WORKERS
+        batch_len, workers_num = CRYPTO_BATCH_SIZE, CRYPTO_WORKERS
     elif market == "TASI":
-        batch_len = TASI_BATCH_SIZE
-        workers_num = 2
+        batch_len, workers_num = TASI_BATCH_SIZE, 2
     else:
-        batch_len = US_BATCH_SIZE
-        workers_num = WORKERS
+        batch_len, workers_num = US_BATCH_SIZE, WORKERS
 
     start = get_cursor(market)
     end = min(start + batch_len, len(symbols))
-
     batch = symbols[start:end]
-
     if not batch:
         start = 0
         end = min(batch_len, len(symbols))
@@ -1661,14 +1342,10 @@ async def process_market(session, market, symbols):
         async with semaphore:
             return await scan_one(session, market, item)
 
-    results = await asyncio.gather(
-        *(limited(item) for item in batch),
-        return_exceptions=True
-    )
+    results = await asyncio.gather(*(limited(item) for item in batch), return_exceptions=True)
 
     reports = []
     first_candidate = None
-
     for res in results:
         if isinstance(res, tuple):
             msgs, best = res
@@ -1683,51 +1360,30 @@ async def process_market(session, market, symbols):
         f_events = list(f_ev) if f_ev else ["متابعة الدفعة الحالية"]
         reports.append((f_item, f_tf, f_res, f_events, f_hits))
 
-    set_cursor(
-        market,
-        0 if end >= len(symbols) else end
-    )
+    set_cursor(market, 0 if end >= len(symbols) else end)
 
     sent = 0
-
     for item, tf, result, events, hits in reports:
-        success = await send_dashboard(
-            session, market, item, tf, result, events, hits
-        )
-
-        if success:
+        if await send_dashboard(session, market, item, tf, result, events, hits):
             sent += 1
-
         await asyncio.sleep(0.2)
 
-    log.info(
-        "%s scanned %s/%s | reports=%s | sent=%s",
-        market, end, len(symbols), len(reports), sent
-    )
+    log.info("%s scanned %s/%s | reports=%s | sent=%s", market, end, len(symbols), len(reports), sent)
 
 # =========================================================
-# MAIN LOOP
+# MAIN LOOP (24/7)
 # =========================================================
 
 async def main():
     db()
-
-    connector = aiohttp.TCPConnector(
-        limit=WORKERS * 4 + 10,
-        ttl_dns_cache=300
-    )
-
+    connector = aiohttp.TCPConnector(limit=WORKERS * 4 + 10, ttl_dns_cache=300)
     timeout = aiohttp.ClientTimeout(total=30)
 
-    async with aiohttp.ClientSession(
-        connector=connector,
-        timeout=timeout
-    ) as session:
-
+    async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
         schedules = {
             "US": "24 ساعة (جميع الأسهم الأمريكية - بدون OTC)",
             "TASI": "24 ساعة (جميع الأسهم السعودية - SAHMK)",
-            "CRYPTO": "24 ساعة (جميع العملات الرقمية - USD & USDT)"
+            "CRYPTO": "24 ساعة (العملات الرقمية - USD & USDT)"
         }
 
         for market in ("US", "TASI", "CRYPTO"):
@@ -1736,12 +1392,11 @@ async def main():
                 CRYPTO_TIMEFRAMES if market == "CRYPTO"
                 else (TASI_TIMEFRAMES if market == "TASI" else US_TIMEFRAMES)
             )
-
             await telegram_text(
                 session,
                 token,
                 chat,
-                f"AI PRO MAX V12 ULTRA HD\n"
+                f"AI PRO MAX V13 ULTRA HD\n"
                 f"تم تشغيل بوت {market}\n"
                 f"نظام الفحص: {schedules[market]}\n"
                 f"الفواصل: {' | '.join(tfs_display)}\n"
@@ -1757,30 +1412,22 @@ async def main():
             "TASI": load_universe("TASI"),
             "CRYPTO": load_universe("CRYPTO")
         }
-
         last_refresh = 0
 
         while True:
             try:
-                should_refresh = (last_refresh == 0) or (time.time() - last_refresh >= 43200)
-
-                if should_refresh:
-                    log.info("Refreshing market symbols from API keys")
-
+                if last_refresh == 0 or (time.time() - last_refresh >= 43200):
                     us, sa, crypto = await asyncio.gather(
                         get_us_symbols(session),
                         get_sa_symbols(session),
                         get_crypto_symbols(session)
                     )
-
                     if us:
                         universes["US"] = us
                         save_universe("US", us)
-
                     if sa:
                         universes["TASI"] = sa
                         save_universe("TASI", sa)
-
                     if crypto:
                         universes["CRYPTO"] = crypto
                         save_universe("CRYPTO", crypto)
@@ -1789,7 +1436,6 @@ async def main():
 
                     for market, symbols in universes.items():
                         token, chat = bot_details(market)
-
                         await telegram_text(
                             session,
                             token,
@@ -1806,16 +1452,11 @@ async def main():
                     return_exceptions=True
                 )
 
-                log.info(
-                    "Next scan in %s seconds",
-                    SCAN_SECONDS
-                )
-
+                log.info("Next scan in %s seconds", SCAN_SECONDS)
                 await asyncio.sleep(SCAN_SECONDS)
 
             except asyncio.CancelledError:
                 raise
-
             except Exception:
                 log.exception("MAIN LOOP ERROR")
                 await asyncio.sleep(5)
