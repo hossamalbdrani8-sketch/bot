@@ -310,7 +310,7 @@ def is_market_open(market):
     return market in ("US", "TASI", "CRYPTO")
 
 # =========================================================
-# FONT & DASHBOARD IMAGE (LARGE CLEAR ARABIC & NUMBERS)
+# FONT & DASHBOARD IMAGE (CLEAN ARABIC & EXACT FORMATTING)
 # =========================================================
 
 _FONT_CACHE = {}
@@ -330,14 +330,13 @@ def ensure_arabic_font():
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
         "/usr/share/fonts/opentype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/local/share/fonts/NotoNaskhArabic-Bold.ttf",
+        "/usr/local/share/fonts/NotoSansArabic-Bold.ttf",
     ]
     for path in candidates:
         if path and os.path.exists(path) and os.path.getsize(path) > 10000:
             _RESOLVED_FONT_PATH = path
             return path
 
-    # تحميل تلقائي للخط العربي العريض إذا لم يكن مثبتاً على السيرفر
     target_path = "/tmp/NotoSansArabic-Bold.ttf"
     urls = [
         "https://raw.githubusercontent.com/notofonts/arabic/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",
@@ -358,7 +357,6 @@ def ensure_arabic_font():
         except Exception as exc:
             log.warning("Font download attempt failed (%s): %s", url, exc)
 
-    # بحث شامل في النظام عن أي خط ttf/otf متاح كبديل
     for root_dir in ("/usr/share/fonts", "/usr/local/share/fonts", "/nix/store"):
         if os.path.exists(root_dir):
             for r, _, files in os.walk(root_dir):
@@ -394,15 +392,21 @@ def load_font(size):
 def draw_rtl(draw, xy, text, font, fill, anchor="ra"):
     draw.text(xy, rtl(text), font=font, fill=fill, anchor=anchor)
 
+def fmt_num(value):
+    if value is None:
+        return "--"
+    v = float(value)
+    if abs(v) >= 100:
+        return f"{v:,.2f}"
+    if abs(v) >= 1:
+        return f"{v:,.4f}"
+    if abs(v) >= 0.01:
+        return f"{v:,.5f}"
+    return f"{v:,.6f}"
+
 def money(value, market):
     currency = "SAR" if market == "TASI" else "USD"
-    if value >= 100:
-        decimals = 2
-    elif value >= 1:
-        decimals = 4
-    else:
-        decimals = 6
-    return f"{value:,.{decimals}f} {currency}"
+    return f"{fmt_num(value)} {currency}"
 
 def get_targets(market, symbol, tf):
     con = db()
@@ -419,14 +423,14 @@ def create_dashboard(market, item, tf, result, events, hits):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
 
-    price_font = load_font(128)
-    symbol_font = load_font(84)
-    section_font = load_font(70)
-    data_font = load_font(56)
-    target_font = load_font(52)
-    title_font = load_font(84)
-    badge_font = load_font(58)
-    footer_font = load_font(52)
+    price_font = load_font(124)
+    symbol_font = load_font(82)
+    section_font = load_font(68)
+    data_font = load_font(54)
+    target_font = load_font(50)
+    title_font = load_font(82)
+    badge_font = load_font(56)
+    footer_font = load_font(50)
 
     is_up = result["change"] > 0
     is_down = result["change"] < 0
@@ -479,13 +483,13 @@ def create_dashboard(market, item, tf, result, events, hits):
     name = str(item.get("name", symbol))
 
     draw_rtl(draw, (WIDTH - 95, 305), f"{name} ({symbol})", symbol_font, white, anchor="ra")
-    draw.rounded_rectangle((95, 290, 540, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_rtl(draw, (317, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
+    draw.rounded_rectangle((95, 290, 560, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
+    draw_rtl(draw, (327, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
 
-    draw.rounded_rectangle((565, 290, 1055, 395), radius=22, fill=score_bg, outline=score_color, width=3)
-    draw_rtl(draw, (810, 342), f"الأفضلية: {score}/100", data_font, score_color, anchor="mm")
+    draw.rounded_rectangle((585, 290, 1085, 395), radius=22, fill=score_bg, outline=score_color, width=3)
+    draw_rtl(draw, (835, 342), f"الأفضلية: {score}/100", data_font, score_color, anchor="mm")
 
-    price_text = f"{price:,.4f} {currency}" if price >= 1 else f"{price:,.6f} {currency}"
+    price_text = f"{fmt_num(price)} {currency}"
     draw.text((WIDTH // 2, 515), price_text, font=price_font, fill=accent_main, anchor="mm")
 
     active_alerts = []
@@ -496,9 +500,12 @@ def create_dashboard(market, item, tf, result, events, hits):
     if hits:
         hit_nums = ", ".join(f"#{n}" for n, _ in hits)
         active_alerts.append(f"تحقق هدف {hit_nums}")
-    active_alerts.extend(events)
+    for ev in events:
+        clean_ev = str(ev).replace("🟢", "").strip()
+        if clean_ev and clean_ev not in active_alerts:
+            active_alerts.append(clean_ev)
 
-    alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {result['weekly_resistance']:.4f}"
+    alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}"
     banner_color = green if (is_pre_pump or strong_liq or result["near_weekly_breakout"] or hits or events) else gold
 
     draw.rounded_rectangle(
@@ -510,11 +517,11 @@ def create_dashboard(market, item, tf, result, events, hits):
     )
     draw_rtl(draw, (WIDTH // 2, 670), alert_banner, data_font, banner_color, anchor="mm")
 
-    draw_rtl(draw, (WIDTH - 95, 765), f"السوق: {market_name}   •   الفاصل: {tf}", data_font, muted, anchor="ra")
+    draw_rtl(draw, (WIDTH - 95, 765), f"السوق: {market_name}  •  الفاصل: {tf}", data_font, muted, anchor="ra")
     draw_rtl(
         draw,
         (95, 765),
-        f"مقاومة أسبوعية: {result['weekly_resistance']:.4f}",
+        f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}",
         data_font,
         green if result["near_weekly_breakout"] else gold,
         anchor="la"
@@ -526,10 +533,10 @@ def create_dashboard(market, item, tf, result, events, hits):
     liq_text = f"قوية ({result.get('liquidity_score', 0):.0f}%)" if strong_liq else f"متوسطة ({result.get('liquidity_score', 0):.0f}%)"
 
     metrics = [
-        ("الفوليوم", f"{result['volume']:,.0f}", white, False),
-        ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.4 else white, False),
+        ("الفوليوم", f"{result['volume']:,.0f}" if result["volume"] > 0 else "نشط", white, True if result["volume"] <= 0 else False),
+        ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.25 else white, False),
         ("RSI", f"{result['rsi']:.2f}" if result["rsi"] is not None else "--", green if (result["rsi"] and result["rsi"] >= 20) else white, False),
-        ("VWAP", f"{result['vwap']:.4f}" if result["vwap"] is not None else "--", white, False),
+        ("VWAP", fmt_num(result["vwap"]) if result["vwap"] is not None else "--", white, False),
         ("قوة المشترين", f"{result['buyer_proxy']:.1f}%", green if result["buyer_proxy"] >= 50 else red, False),
         ("السيولة", liq_text, green if strong_liq else muted, True)
     ]
@@ -558,12 +565,12 @@ def create_dashboard(market, item, tf, result, events, hits):
     draw_rtl(draw, (WIDTH - 95, 1490), "الدعم والمقاومة و EMA", section_font, gold, anchor="ra")
 
     draw.rounded_rectangle((1235, 1580, WIDTH - 95, 1685), radius=20, fill=red_soft, outline=red_border, width=2)
-    draw_rtl(draw, (WIDTH - 125, 1632), f"المقاومة: {result['resistance']:.4f}", data_font, red, anchor="rm")
+    draw_rtl(draw, (WIDTH - 125, 1632), f"المقاومة: {fmt_num(result['resistance'])}", data_font, red, anchor="rm")
 
     draw.rounded_rectangle((95, 1580, 1205, 1685), radius=20, fill=green_soft, outline=green_border, width=2)
-    draw_rtl(draw, (1175, 1632), f"الدعم: {result['support']:.4f}", data_font, green, anchor="rm")
+    draw_rtl(draw, (1175, 1632), f"الدعم: {fmt_num(result['support'])}", data_font, green, anchor="rm")
 
-    ema_items = [f"EMA{p}: {v:.4f}" for p, v in result["ema"].items() if v is not None]
+    ema_items = [f"EMA{p}: {fmt_num(v)}" for p, v in result["ema"].items() if v is not None]
     ema_summary = "  |  ".join(ema_items) if ema_items else "EMA: --"
     draw.text((WIDTH // 2, 1755), ema_summary, font=data_font, fill=white, anchor="mm")
 
@@ -588,10 +595,10 @@ def create_dashboard(market, item, tf, result, events, hits):
             row_fill = green_soft if hit else navy_card
             row_outline = green_border if hit else navy_border
             text_color = green if hit else white
-            status_mark = "✓" if hit else "•"
+            status_mark = "تم" if hit else "هدف"
 
             draw.rounded_rectangle((x1, y1, x2, y2), radius=16, fill=row_fill, outline=row_outline, width=2)
-            draw_rtl(draw, (x2 - 22, y1 + 37), f"{status_mark} هدف {number:02d}: {money(target_price, market)}", target_font, text_color, anchor="rm")
+            draw_rtl(draw, (x2 - 22, y1 + 37), f"{status_mark} {number:02d}: {money(target_price, market)}", target_font, text_color, anchor="rm")
     else:
         draw_rtl(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", data_font, muted, anchor="ra")
 
@@ -1237,47 +1244,47 @@ def weekly_candles_count(tf):
     return {"3m": 220, "5m": 200, "15m": 160, "1h": 100, "2h": 60, "4h": 42}.get(tf, 60)
 
 def calculate_liquidity(price, volume_ratio, buyer_proxy, current_vwap, accumulation):
-    liq = 0.0
+    liq = 18.0
     if volume_ratio >= 3.0:
-        liq += 40
+        liq += 35
     elif volume_ratio >= 2.0:
-        liq += 32
+        liq += 28
     elif volume_ratio >= 1.5:
-        liq += 24
-    elif volume_ratio >= 1.15:
-        liq += 15
-
-    if buyer_proxy >= 80:
-        liq += 30
-    elif buyer_proxy >= 65:
-        liq += 22
-    elif buyer_proxy >= 50:
+        liq += 20
+    elif volume_ratio >= 1.0:
         liq += 12
 
+    if buyer_proxy >= 80:
+        liq += 25
+    elif buyer_proxy >= 65:
+        liq += 18
+    elif buyer_proxy >= 50:
+        liq += 10
+
     if current_vwap and price >= current_vwap:
-        liq += 15
+        liq += 12
     if accumulation:
-        liq += 15
+        liq += 10
 
     liq_score = min(100.0, liq)
-    strong_liquidity = (volume_ratio >= 1.25 and buyer_proxy >= 50 and liq_score >= 45)
+    strong_liquidity = (volume_ratio >= 1.2 and buyer_proxy >= 50 and liq_score >= 45)
     return liq_score, strong_liquidity
 
 def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly, pre_pump):
-    score = 10
+    score = 15
     if volume_ratio >= 2.5:
-        score += 25
+        score += 22
     elif volume_ratio >= 1.8:
-        score += 20
-    elif volume_ratio >= 1.3:
+        score += 18
+    elif volume_ratio >= 1.2:
         score += 12
-    elif volume_ratio >= 1.0:
+    elif volume_ratio >= 0.8:
         score += 6
 
     if buyer_proxy >= 80:
-        score += 20
+        score += 18
     elif buyer_proxy >= 65:
-        score += 14
+        score += 13
     elif buyer_proxy >= 50:
         score += 8
 
@@ -1292,7 +1299,7 @@ def calculate_score(price, current_rsi, current_vwap, emas, volume_ratio, buyer_
         score += 8
     if pre_pump:
         score += 10
-    if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 60):
+    if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 55):
         score += 5
 
     return max(10, min(100, int(round(score))))
@@ -1312,7 +1319,13 @@ def analyze(bars, tf="15m"):
     emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
 
     avg_volume = sum(volumes[-21:-1]) / 20
-    volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 1.0
+    if avg_volume > 0 and volumes[-1] > 0:
+        volume_ratio = volumes[-1] / avg_volume
+    else:
+        ranges = [max(x["high"] - x["low"], 1e-9) for x in bars[-21:-1]]
+        avg_rng = sum(ranges) / len(ranges) if ranges else 1e-9
+        cur_rng = max(bars[-1]["high"] - bars[-1]["low"], 1e-9)
+        volume_ratio = max(0.35, min(3.5, cur_rng / avg_rng))
 
     support = min(x["low"] for x in bars[-30:])
     resistance = max(x["high"] for x in bars[-30:])
@@ -1325,7 +1338,7 @@ def analyze(bars, tf="15m"):
     near_weekly_breakout = (0 < dist_to_weekly <= 4.0) and (price >= previous)
 
     recent_range = max(x["high"] for x in bars[-8:]) - min(x["low"] for x in bars[-8:])
-    accumulation = (current_atr is not None and recent_range <= current_atr * 2.5 and volume_ratio >= 1.1)
+    accumulation = (current_atr is not None and recent_range <= current_atr * 2.5 and volume_ratio >= 1.0)
 
     candle_range = max(bars[-1]["high"] - bars[-1]["low"], 1e-9)
     buyer_proxy = ((bars[-1]["close"] - bars[-1]["low"]) / candle_range) * 100
@@ -1340,7 +1353,7 @@ def analyze(bars, tf="15m"):
         strong_liquidity
         and price >= previous
         and change_pct >= 0.05
-        and (near_weekly_breakout or accumulation or volume_ratio >= 1.35)
+        and (near_weekly_breakout or accumulation or volume_ratio >= 1.3)
     )
 
     score = calculate_score(
@@ -1435,13 +1448,13 @@ def signal_events(market, symbol, tf, result, item_name=""):
         events.append("تحديث بيانات السهم")
 
     if result.get("pre_pump"):
-        events.append("🟢 وميض: قبل بمب قوي")
+        events.append("وميض: قبل بمب قوي")
 
     if result.get("strong_liquidity"):
         events.append(f"سيولة قوية ({result.get('liquidity_score', 0):.0f}%)")
 
     if result["near_weekly_breakout"]:
-        events.append("🟢 قبل اختراق مقاومة أسبوعية")
+        events.append("قبل اختراق مقاومة أسبوعية")
 
     old_ema = old.get("ema", {})
     for period, value in result["ema"].items():
@@ -1485,21 +1498,21 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
     if not token or not chat:
         return False
 
-    pre_pump_line = "🟢 وميض: تنبيه قبل بمب قوي — سيولة قوية\n" if result.get("pre_pump") else ""
-    liq_line = f"السيولة: {'قوية' if result.get('strong_liquidity') else 'نشطة'} ({result.get('liquidity_score', 0):.0f}%) | الحجم: {result['volume_ratio']:.2f}x ({result['volume']:,.0f})\n"
-    weekly_line = "🟢 تنبيه: قبل اختراق مقاومة أسبوعية\n" if result["near_weekly_breakout"] else ""
+    pre_pump_line = "وميض: تنبيه قبل بمب قوي - سيولة قوية\n" if result.get("pre_pump") else ""
+    liq_line = f"السيولة: {'قوية' if result.get('strong_liquidity') else 'متوسطة'} ({result.get('liquidity_score', 0):.0f}%) | الحجم: {result['volume_ratio']:.2f}x\n"
+    weekly_line = "تنبيه: قبل اختراق مقاومة أسبوعية\n" if result["near_weekly_breakout"] else ""
     events_line = f"الإشارات: {' | '.join(events)}\n" if events else ""
     hits_line = f"الأهداف المحققة: {', '.join(f'هدف {n}' for n, _ in hits)}\n" if hits else ""
 
     caption = (
         f"AI PRO MAX V13 | {market}\n"
         f"{item['symbol']} | الفاصل: {tf}\n"
-        f"⭐ تقييم الأفضلية: {result['score']} / 100\n"
+        f"تقييم الأفضلية: {result['score']} / 100\n"
         f"{pre_pump_line}"
         f"{liq_line}"
         f"{weekly_line}"
-        f"السعر: {result['price']:.6f} ({result['change']:+.2f}%)\n"
-        f"المقاومة الأسبوعية: {result['weekly_resistance']:.6f}\n"
+        f"السعر: {fmt_num(result['price'])} ({result['change']:+.2f}%)\n"
+        f"المقاومة الأسبوعية: {fmt_num(result['weekly_resistance'])}\n"
         f"{events_line}"
         f"{hits_line}"
     ).strip()
