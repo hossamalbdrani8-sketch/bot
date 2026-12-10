@@ -3,6 +3,7 @@ import io
 import sys
 import json
 import time
+import urllib.request
 import asyncio
 import logging
 import sqlite3
@@ -309,36 +310,84 @@ def is_market_open(market):
     return market in ("US", "TASI", "CRYPTO")
 
 # =========================================================
-# FONT & DASHBOARD IMAGE
+# FONT & DASHBOARD IMAGE (LARGE CLEAR ARABIC & NUMBERS)
 # =========================================================
 
 _FONT_CACHE = {}
+_RESOLVED_FONT_PATH = None
+
+def ensure_arabic_font():
+    global _RESOLVED_FONT_PATH
+    if _RESOLVED_FONT_PATH and os.path.exists(_RESOLVED_FONT_PATH):
+        return _RESOLVED_FONT_PATH
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(script_dir, "NotoSansArabic-Bold.ttf"),
+        os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
+        "/tmp/NotoSansArabic-Bold.ttf",
+        "/tmp/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/opentype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/local/share/fonts/NotoNaskhArabic-Bold.ttf",
+    ]
+    for path in candidates:
+        if path and os.path.exists(path) and os.path.getsize(path) > 10000:
+            _RESOLVED_FONT_PATH = path
+            return path
+
+    # تحميل تلقائي للخط العربي العريض إذا لم يكن مثبتاً على السيرفر
+    target_path = "/tmp/NotoSansArabic-Bold.ttf"
+    urls = [
+        "https://raw.githubusercontent.com/notofonts/arabic/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",
+        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Bold.ttf",
+        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Bold.ttf",
+    ]
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = resp.read()
+                if len(data) > 20000:
+                    with open(target_path, "wb") as f:
+                        f.write(data)
+                    _RESOLVED_FONT_PATH = target_path
+                    log.info("Downloaded Arabic Bold Font successfully: %s", target_path)
+                    return target_path
+        except Exception as exc:
+            log.warning("Font download attempt failed (%s): %s", url, exc)
+
+    # بحث شامل في النظام عن أي خط ttf/otf متاح كبديل
+    for root_dir in ("/usr/share/fonts", "/usr/local/share/fonts", "/nix/store"):
+        if os.path.exists(root_dir):
+            for r, _, files in os.walk(root_dir):
+                for fn in files:
+                    if fn.lower().endswith((".ttf", ".otf")):
+                        full = os.path.join(r, fn)
+                        if os.path.getsize(full) > 20000:
+                            _RESOLVED_FONT_PATH = full
+                            return full
+
+    return None
 
 def load_font(size):
     if size in _FONT_CACHE:
         return _FONT_CACHE[size]
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    paths = [
-        os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
-        "/tmp/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/opentype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/local/share/fonts/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
-    ]
-    for path in paths:
-        if path and os.path.exists(path):
-            try:
-                fnt = ImageFont.truetype(path, size)
-                _FONT_CACHE[size] = fnt
-                return fnt
-            except Exception:
-                pass
-    fnt = ImageFont.load_default()
+
+    font_path = ensure_arabic_font()
+    if font_path:
+        try:
+            fnt = ImageFont.truetype(font_path, size)
+            _FONT_CACHE[size] = fnt
+            return fnt
+        except Exception:
+            pass
+
+    try:
+        fnt = ImageFont.load_default(size=size)
+    except TypeError:
+        fnt = ImageFont.load_default()
     _FONT_CACHE[size] = fnt
     return fnt
 
@@ -370,14 +419,14 @@ def create_dashboard(market, item, tf, result, events, hits):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
 
-    price_font = load_font(120)
-    symbol_font = load_font(82)
-    section_font = load_font(68)
-    data_font = load_font(54)
-    target_font = load_font(50)
-    title_font = load_font(82)
-    badge_font = load_font(54)
-    footer_font = load_font(50)
+    price_font = load_font(128)
+    symbol_font = load_font(84)
+    section_font = load_font(70)
+    data_font = load_font(56)
+    target_font = load_font(52)
+    title_font = load_font(84)
+    badge_font = load_font(58)
+    footer_font = load_font(52)
 
     is_up = result["change"] > 0
     is_down = result["change"] < 0
@@ -430,11 +479,11 @@ def create_dashboard(market, item, tf, result, events, hits):
     name = str(item.get("name", symbol))
 
     draw_rtl(draw, (WIDTH - 95, 305), f"{name} ({symbol})", symbol_font, white, anchor="ra")
-    draw.rounded_rectangle((95, 290, 520, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_rtl(draw, (307, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
+    draw.rounded_rectangle((95, 290, 540, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
+    draw_rtl(draw, (317, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
 
-    draw.rounded_rectangle((545, 290, 1025, 395), radius=22, fill=score_bg, outline=score_color, width=3)
-    draw_rtl(draw, (785, 342), f"الأفضلية: {score}/100", data_font, score_color, anchor="mm")
+    draw.rounded_rectangle((565, 290, 1055, 395), radius=22, fill=score_bg, outline=score_color, width=3)
+    draw_rtl(draw, (810, 342), f"الأفضلية: {score}/100", data_font, score_color, anchor="mm")
 
     price_text = f"{price:,.4f} {currency}" if price >= 1 else f"{price:,.6f} {currency}"
     draw.text((WIDTH // 2, 515), price_text, font=price_font, fill=accent_main, anchor="mm")
@@ -485,8 +534,8 @@ def create_dashboard(market, item, tf, result, events, hits):
         ("السيولة", liq_text, green if strong_liq else muted, True)
     ]
 
-    col_widths = 730
-    col_gap = 30
+    col_widths = 716
+    col_gap = 31
     start_x_right = WIDTH - 95
 
     for idx, (label, val_str, val_color, is_arabic_val) in enumerate(metrics):
@@ -523,8 +572,8 @@ def create_dashboard(market, item, tf, result, events, hits):
 
     targets = get_targets(market, symbol, tf)
     if targets:
-        col_w = 1120
-        col_gap_t = 60
+        col_w = 1090
+        col_gap_t = 30
         row_h = 86
         base_y = 1972
 
@@ -1553,7 +1602,6 @@ async def process_market(session, market, symbols):
 
     set_cursor(market, 0 if end >= len(symbols) else end)
 
-    # إرسال متوازي فائق السرعة بحد 3 لوحات متزامنة لكل سوق
     send_sem = asyncio.Semaphore(3)
 
     async def fast_send(rep):
@@ -1572,6 +1620,7 @@ async def process_market(session, market, symbols):
 
 async def main():
     db()
+    await asyncio.to_thread(ensure_arabic_font)
     connector = aiohttp.TCPConnector(limit=WORKERS * 6 + 20, ttl_dns_cache=600)
     timeout = aiohttp.ClientTimeout(total=25)
 
