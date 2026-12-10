@@ -310,39 +310,15 @@ def is_market_open(market):
     return market in ("US", "TASI", "CRYPTO")
 
 # =========================================================
-# FONT & DASHBOARD IMAGE (CLEAN ARABIC & EXACT FORMATTING)
+# DUAL FONT SYSTEM (ARABIC + LATIN/SYMBOLS ZERO BOXES)
 # =========================================================
 
-_FONT_CACHE = {}
-_RESOLVED_FONT_PATH = None
+_AR_FONT_CACHE = {}
+_EN_FONT_CACHE = {}
+_AR_FONT_PATH = None
+_EN_FONT_PATH = None
 
-def ensure_arabic_font():
-    global _RESOLVED_FONT_PATH
-    if _RESOLVED_FONT_PATH and os.path.exists(_RESOLVED_FONT_PATH):
-        return _RESOLVED_FONT_PATH
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        os.path.join(script_dir, "NotoSansArabic-Bold.ttf"),
-        os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
-        "/tmp/NotoSansArabic-Bold.ttf",
-        "/tmp/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/share/fonts/opentype/noto/NotoNaskhArabic-Bold.ttf",
-        "/usr/local/share/fonts/NotoSansArabic-Bold.ttf",
-    ]
-    for path in candidates:
-        if path and os.path.exists(path) and os.path.getsize(path) > 10000:
-            _RESOLVED_FONT_PATH = path
-            return path
-
-    target_path = "/tmp/NotoSansArabic-Bold.ttf"
-    urls = [
-        "https://raw.githubusercontent.com/notofonts/arabic/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",
-        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Bold.ttf",
-        "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Bold.ttf",
-    ]
+def _download_font(target_path, urls):
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -351,46 +327,148 @@ def ensure_arabic_font():
                 if len(data) > 20000:
                     with open(target_path, "wb") as f:
                         f.write(data)
-                    _RESOLVED_FONT_PATH = target_path
-                    log.info("Downloaded Arabic Bold Font successfully: %s", target_path)
                     return target_path
-        except Exception as exc:
-            log.warning("Font download attempt failed (%s): %s", url, exc)
-
-    for root_dir in ("/usr/share/fonts", "/usr/local/share/fonts", "/nix/store"):
-        if os.path.exists(root_dir):
-            for r, _, files in os.walk(root_dir):
-                for fn in files:
-                    if fn.lower().endswith((".ttf", ".otf")):
-                        full = os.path.join(r, fn)
-                        if os.path.getsize(full) > 20000:
-                            _RESOLVED_FONT_PATH = full
-                            return full
-
+        except Exception:
+            pass
     return None
 
-def load_font(size):
-    if size in _FONT_CACHE:
-        return _FONT_CACHE[size]
+def ensure_fonts():
+    global _AR_FONT_PATH, _EN_FONT_PATH
+    script_dir = os.path.dirname(os.path.abspath(__file__))
 
-    font_path = ensure_arabic_font()
-    if font_path:
+    if not (_AR_FONT_PATH and os.path.exists(_AR_FONT_PATH)):
+        ar_candidates = [
+            os.path.join(script_dir, "NotoSansArabic-Bold.ttf"),
+            os.path.join(script_dir, "NotoNaskhArabic-Bold.ttf"),
+            "/tmp/NotoSansArabic-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        ]
+        for p in ar_candidates:
+            if p and os.path.exists(p) and os.path.getsize(p) > 10000:
+                _AR_FONT_PATH = p
+                break
+        if not _AR_FONT_PATH:
+            _AR_FONT_PATH = _download_font(
+                "/tmp/NotoSansArabic-Bold.ttf",
+                [
+                    "https://raw.githubusercontent.com/notofonts/arabic/main/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",
+                    "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Bold.ttf",
+                ]
+            )
+
+    if not (_EN_FONT_PATH and os.path.exists(_EN_FONT_PATH)):
+        en_candidates = [
+            os.path.join(script_dir, "Roboto-Bold.ttf"),
+            os.path.join(script_dir, "DejaVuSans-Bold.ttf"),
+            "/tmp/Roboto-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ]
+        for p in en_candidates:
+            if p and os.path.exists(p) and os.path.getsize(p) > 10000:
+                _EN_FONT_PATH = p
+                break
+        if not _EN_FONT_PATH:
+            _EN_FONT_PATH = _download_font(
+                "/tmp/Roboto-Bold.ttf",
+                [
+                    "https://github.com/googlefonts/roboto/raw/main/src/hinted/Roboto-Bold.ttf",
+                    "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans-Bold.ttf",
+                ]
+            )
+
+def load_ar_font(size):
+    if size in _AR_FONT_CACHE:
+        return _AR_FONT_CACHE[size]
+    ensure_fonts()
+    if _AR_FONT_PATH:
         try:
-            fnt = ImageFont.truetype(font_path, size)
-            _FONT_CACHE[size] = fnt
+            fnt = ImageFont.truetype(_AR_FONT_PATH, size)
+            _AR_FONT_CACHE[size] = fnt
             return fnt
         except Exception:
             pass
+    return load_en_font(size)
 
+def load_en_font(size):
+    if size in _EN_FONT_CACHE:
+        return _EN_FONT_CACHE[size]
+    ensure_fonts()
+    if _EN_FONT_PATH:
+        try:
+            fnt = ImageFont.truetype(_EN_FONT_PATH, size)
+            _EN_FONT_CACHE[size] = fnt
+            return fnt
+        except Exception:
+            pass
     try:
         fnt = ImageFont.load_default(size=size)
     except TypeError:
         fnt = ImageFont.load_default()
-    _FONT_CACHE[size] = fnt
+    _EN_FONT_CACHE[size] = fnt
     return fnt
 
-def draw_rtl(draw, xy, text, font, fill, anchor="ra"):
-    draw.text(xy, rtl(text), font=font, fill=fill, anchor=anchor)
+def _is_arabic_char(ch):
+    code = ord(ch)
+    return (
+        (0x0600 <= code <= 0x06FF)
+        or (0x0750 <= code <= 0x077F)
+        or (0x08A0 <= code <= 0x08FF)
+        or (0xFB50 <= code <= 0xFDFF)
+        or (0xFE70 <= code <= 0xFEFF)
+    )
+
+def draw_smart(draw, xy, text, size, fill, anchor="ra", use_rtl=True):
+    """رسم ذكي يختار الخط العربي للحروف العربية والخط الإنجليزي للحروف والرموز والأرقام بدون أي مربعات."""
+    s = rtl(text) if use_rtl else str(text)
+    if not s:
+        return
+
+    ar_f = load_ar_font(size)
+    en_f = load_en_font(size)
+
+    runs = []
+    cur_chars = []
+    cur_is_ar = None
+
+    for ch in s:
+        if ch == " " and cur_is_ar is not None:
+            is_ar = cur_is_ar
+        else:
+            is_ar = _is_arabic_char(ch)
+        if cur_is_ar is None or is_ar == cur_is_ar:
+            cur_chars.append(ch)
+            cur_is_ar = is_ar
+        else:
+            runs.append(("".join(cur_chars), ar_f if cur_is_ar else en_f))
+            cur_chars = [ch]
+            cur_is_ar = is_ar
+    if cur_chars:
+        runs.append(("".join(cur_chars), ar_f if cur_is_ar else en_f))
+
+    total_w = 0.0
+    measured = []
+    for seg, fnt in runs:
+        w = draw.textlength(seg, font=fnt)
+        measured.append((seg, fnt, w))
+        total_w += w
+
+    x, y = xy
+    h_align = anchor[0] if len(anchor) >= 1 else "l"
+    v_align = anchor[1] if len(anchor) >= 2 else "a"
+
+    if h_align == "r":
+        cur_x = x - total_w
+    elif h_align == "m":
+        cur_x = x - (total_w / 2.0)
+    else:
+        cur_x = x
+
+    for seg, fnt, w in measured:
+        draw.text((cur_x, y), seg, font=fnt, fill=fill, anchor=f"l{v_align}")
+        cur_x += w
 
 def fmt_num(value):
     if value is None:
@@ -422,15 +500,6 @@ def get_targets(market, symbol, tf):
 def create_dashboard(market, item, tf, result, events, hits):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
-
-    price_font = load_font(124)
-    symbol_font = load_font(82)
-    section_font = load_font(68)
-    data_font = load_font(54)
-    target_font = load_font(50)
-    title_font = load_font(82)
-    badge_font = load_font(56)
-    footer_font = load_font(50)
 
     is_up = result["change"] > 0
     is_down = result["change"] < 0
@@ -473,24 +542,27 @@ def create_dashboard(market, item, tf, result, events, hits):
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
 
+    # الترويسة العلوية
     panel_box(50, 35, WIDTH - 50, 205, fill=navy_header, outline=accent_border, width=4)
-    draw.text((WIDTH - 95, 120), "AI PRO MAX", font=title_font, fill=white, anchor="rm")
-    draw_rtl(draw, (95, 120), f"{market_name} | {tf}", badge_font, accent_main, anchor="lm")
+    draw_smart(draw, (WIDTH - 95, 120), "AI PRO MAX", 80, white, anchor="rm", use_rtl=False)
+    draw_smart(draw, (95, 120), f"{market_name}  |  {tf}", 56, accent_main, anchor="lm", use_rtl=True)
 
+    # لوحة السعر والرمز
     panel_box(50, 225, WIDTH - 50, 825, fill=navy_panel, outline=accent_border, width=4)
 
     symbol = str(item["symbol"])
     name = str(item.get("name", symbol))
 
-    draw_rtl(draw, (WIDTH - 95, 305), f"{name} ({symbol})", symbol_font, white, anchor="ra")
+    draw_smart(draw, (WIDTH - 95, 315), f"{name} ({symbol})", 76, white, anchor="rm", use_rtl=True)
+
     draw.rounded_rectangle((95, 290, 560, 395), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_rtl(draw, (327, 342), f"{direction} {result['change']:+.2f}%", data_font, accent_main, anchor="mm")
+    draw_smart(draw, (327, 342), f"{direction} {result['change']:+.2f}%", 52, accent_main, anchor="mm", use_rtl=True)
 
     draw.rounded_rectangle((585, 290, 1085, 395), radius=22, fill=score_bg, outline=score_color, width=3)
-    draw_rtl(draw, (835, 342), f"الأفضلية: {score}/100", data_font, score_color, anchor="mm")
+    draw_smart(draw, (835, 342), f"الأفضلية: {score}/100", 52, score_color, anchor="mm", use_rtl=True)
 
     price_text = f"{fmt_num(price)} {currency}"
-    draw.text((WIDTH // 2, 515), price_text, font=price_font, fill=accent_main, anchor="mm")
+    draw_smart(draw, (WIDTH // 2, 515), price_text, 118, accent_main, anchor="mm", use_rtl=False)
 
     active_alerts = []
     if is_pre_pump:
@@ -515,25 +587,27 @@ def create_dashboard(market, item, tf, result, events, hits):
         outline=green_border if (is_pre_pump or result["near_weekly_breakout"]) else navy_border,
         width=2
     )
-    draw_rtl(draw, (WIDTH // 2, 670), alert_banner, data_font, banner_color, anchor="mm")
+    draw_smart(draw, (WIDTH // 2, 670), alert_banner, 52, banner_color, anchor="mm", use_rtl=True)
 
-    draw_rtl(draw, (WIDTH - 95, 765), f"السوق: {market_name}  •  الفاصل: {tf}", data_font, muted, anchor="ra")
-    draw_rtl(
+    draw_smart(draw, (WIDTH - 95, 765), f"السوق: {market_name}  |  الفاصل: {tf}", 52, muted, anchor="rm", use_rtl=True)
+    draw_smart(
         draw,
         (95, 765),
         f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}",
-        data_font,
+        52,
         green if result["near_weekly_breakout"] else gold,
-        anchor="la"
+        anchor="lm",
+        use_rtl=True
     )
 
+    # لوحة السيولة والمؤشرات
     panel_box(50, 845, WIDTH - 50, 1445, fill=navy_panel, outline=navy_border, width=3)
-    draw_rtl(draw, (WIDTH - 95, 875), "بيانات السيولة والمؤشرات", section_font, gold, anchor="ra")
+    draw_smart(draw, (WIDTH - 95, 905), "بيانات السيولة والمؤشرات", 66, gold, anchor="rm", use_rtl=True)
 
     liq_text = f"قوية ({result.get('liquidity_score', 0):.0f}%)" if strong_liq else f"متوسطة ({result.get('liquidity_score', 0):.0f}%)"
 
     metrics = [
-        ("الفوليوم", f"{result['volume']:,.0f}" if result["volume"] > 0 else "نشط", white, True if result["volume"] <= 0 else False),
+        ("الفوليوم", f"{result['volume']:,.0f}" if result["volume"] > 0 else "نشط", white, result["volume"] <= 0),
         ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.25 else white, False),
         ("RSI", f"{result['rsi']:.2f}" if result["rsi"] is not None else "--", green if (result["rsi"] and result["rsi"] >= 20) else white, False),
         ("VWAP", fmt_num(result["vwap"]) if result["vwap"] is not None else "--", white, False),
@@ -545,7 +619,7 @@ def create_dashboard(market, item, tf, result, events, hits):
     col_gap = 31
     start_x_right = WIDTH - 95
 
-    for idx, (label, val_str, val_color, is_arabic_val) in enumerate(metrics):
+    for idx, (label, val_str, val_color, is_rtl_val) in enumerate(metrics):
         row = idx // 3
         col = idx % 3
         box_x2 = start_x_right - col * (col_widths + col_gap)
@@ -554,28 +628,26 @@ def create_dashboard(market, item, tf, result, events, hits):
         box_y2 = box_y1 + 195
 
         draw.rounded_rectangle((box_x1, box_y1, box_x2, box_y2), radius=22, fill=navy_card, outline=navy_border, width=2)
-        draw_rtl(draw, (box_x2 - 24, box_y1 + 18), label, data_font, muted, anchor="ra")
+        draw_smart(draw, (box_x2 - 24, box_y1 + 42), label, 50, muted, anchor="rm", use_rtl=True)
+        draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 140), str(val_str), 54, val_color, anchor="mm", use_rtl=is_rtl_val)
 
-        if is_arabic_val:
-            draw_rtl(draw, ((box_x1 + box_x2) // 2, box_y1 + 142), str(val_str), data_font, val_color, anchor="mm")
-        else:
-            draw.text(((box_x1 + box_x2) // 2, box_y1 + 142), str(val_str), font=data_font, fill=val_color, anchor="mm")
-
+    # لوحة الدعم والمقاومة و EMA
     panel_box(50, 1465, WIDTH - 50, 1825, fill=navy_panel, outline=navy_border, width=3)
-    draw_rtl(draw, (WIDTH - 95, 1490), "الدعم والمقاومة و EMA", section_font, gold, anchor="ra")
+    draw_smart(draw, (WIDTH - 95, 1520), "الدعم والمقاومة و EMA", 66, gold, anchor="rm", use_rtl=True)
 
-    draw.rounded_rectangle((1235, 1580, WIDTH - 95, 1685), radius=20, fill=red_soft, outline=red_border, width=2)
-    draw_rtl(draw, (WIDTH - 125, 1632), f"المقاومة: {fmt_num(result['resistance'])}", data_font, red, anchor="rm")
+    draw.rounded_rectangle((1235, 1585, WIDTH - 95, 1690), radius=20, fill=red_soft, outline=red_border, width=2)
+    draw_smart(draw, (WIDTH - 125, 1637), f"المقاومة: {fmt_num(result['resistance'])}", 52, red, anchor="rm", use_rtl=True)
 
-    draw.rounded_rectangle((95, 1580, 1205, 1685), radius=20, fill=green_soft, outline=green_border, width=2)
-    draw_rtl(draw, (1175, 1632), f"الدعم: {fmt_num(result['support'])}", data_font, green, anchor="rm")
+    draw.rounded_rectangle((95, 1585, 1205, 1690), radius=20, fill=green_soft, outline=green_border, width=2)
+    draw_smart(draw, (1175, 1637), f"الدعم: {fmt_num(result['support'])}", 52, green, anchor="rm", use_rtl=True)
 
     ema_items = [f"EMA{p}: {fmt_num(v)}" for p, v in result["ema"].items() if v is not None]
     ema_summary = "  |  ".join(ema_items) if ema_items else "EMA: --"
-    draw.text((WIDTH // 2, 1755), ema_summary, font=data_font, fill=white, anchor="mm")
+    draw_smart(draw, (WIDTH // 2, 1758), ema_summary, 50, white, anchor="mm", use_rtl=False)
 
+    # لوحة الأهداف العشرون
     panel_box(50, 1845, WIDTH - 50, 2855, fill=navy_panel, outline=navy_border, width=3)
-    draw_rtl(draw, (WIDTH - 95, 1872), "الأهداف العشرون (1 - 20)", section_font, gold, anchor="ra")
+    draw_smart(draw, (WIDTH - 95, 1905), "الأهداف العشرون (1 - 20)", 66, gold, anchor="rm", use_rtl=True)
 
     targets = get_targets(market, symbol, tf)
     if targets:
@@ -598,13 +670,14 @@ def create_dashboard(market, item, tf, result, events, hits):
             status_mark = "تم" if hit else "هدف"
 
             draw.rounded_rectangle((x1, y1, x2, y2), radius=16, fill=row_fill, outline=row_outline, width=2)
-            draw_rtl(draw, (x2 - 22, y1 + 37), f"{status_mark} {number:02d}: {money(target_price, market)}", target_font, text_color, anchor="rm")
+            draw_smart(draw, (x2 - 22, y1 + 37), f"{status_mark} {number:02d}: {money(target_price, market)}", 48, text_color, anchor="rm", use_rtl=True)
     else:
-        draw_rtl(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", data_font, muted, anchor="ra")
+        draw_smart(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", 52, muted, anchor="rm", use_rtl=True)
 
+    # التذييل السفلي
     draw.line((65, 2875, WIDTH - 65, 2875), fill=navy_border, width=3)
-    draw.text((WIDTH - 95, 2925), "AI PRO MAX V13 ULTRA HD", font=footer_font, fill=accent_main, anchor="rm")
-    draw.text((95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), font=footer_font, fill=muted, anchor="lm")
+    draw_smart(draw, (WIDTH - 95, 2925), "AI PRO MAX V13 ULTRA HD", 50, accent_main, anchor="rm", use_rtl=False)
+    draw_smart(draw, (95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 50, muted, anchor="lm", use_rtl=False)
 
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=False, compress_level=3)
@@ -1633,7 +1706,7 @@ async def process_market(session, market, symbols):
 
 async def main():
     db()
-    await asyncio.to_thread(ensure_arabic_font)
+    await asyncio.to_thread(ensure_fonts)
     connector = aiohttp.TCPConnector(limit=WORKERS * 6 + 20, ttl_dns_cache=600)
     timeout = aiohttp.ClientTimeout(total=25)
 
