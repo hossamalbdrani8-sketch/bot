@@ -1,4 +1,3 @@
-
 import os
 import io
 import sys
@@ -27,13 +26,14 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V14.1 ULTRA PRO — IMAGE ONLY + Z->A RANDOM + USDT FIRST
-# US + CRYPTO (TWELVEDATA) | TASI (SAHMK)
+# AI PRO MAX V14.2 ULTRA PRO
+# US (PRE-MARKET + REGULAR + AFTER-HOURS) | TASI | CRYPTO (1-USDT, 2-USD)
+# TOP GAINERS RANKING + Z->A RANDOM + COPYABLE SYMBOL ONLY UNDER IMAGE
 # TIMEFRAMES: 3m - 5m - 15m - 1h - 4h
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V14.1 ULTRA PRO"
+VERSION = "V14.2 ULTRA PRO"
 
 CHAT_ID = os.getenv("CHAT_ID", "")
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "")
@@ -99,6 +99,26 @@ SAHMK_COOLDOWN_UNTIL = 0.0
 TD_DAILY_COOLDOWN_UNTIL = 0.0
 UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 UPCOMING_SPLITS_CACHE = {"updated": 0.0, "US": {}, "TASI": {}}
+
+# =========================================================
+# US MARKET SESSION HELPER (PRE-MARKET / REGULAR / EXTENDED)
+# =========================================================
+
+def get_us_session_label():
+    """تحديد جلسة السوق الأمريكي الحالية بتوقيت نيويورك (ET)."""
+    now_utc = datetime.now(timezone.utc)
+    # تقريب التوقيت الشرقي الأمريكي (UTC-5 / UTC-4)
+    month = now_utc.month
+    et_offset = -4 if 3 <= month <= 11 else -5
+    now_et = now_utc + timedelta(hours=et_offset)
+    if now_et.weekday() >= 5:
+        return "التداول الممتد"
+    mins = now_et.hour * 60 + now_et.minute
+    if 240 <= mins < 570:       # 04:00 - 09:30 ET
+        return "ما قبل السوق"
+    if 570 <= mins < 960:       # 09:30 - 16:00 ET
+        return "السوق الرسمي"
+    return "التداول الممتد"     # 16:00 - 20:00+ ET
 
 # =========================================================
 # TWELVE DATA RATE LIMITER
@@ -487,7 +507,7 @@ def get_targets(market, symbol, tf):
     return rows
 
 # =========================================================
-# DASHBOARD IMAGE ONLY (2400x3000 ULTRA HD)
+# DASHBOARD IMAGE (2400x3000 ULTRA HD)
 # =========================================================
 
 def create_dashboard(market, item, tf, result, events, hits):
@@ -524,11 +544,13 @@ def create_dashboard(market, item, tf, result, events, hits):
     score_color = green if score >= 75 else (gold if score >= 45 else muted)
     score_bg = green_soft if score >= 75 else (gold_soft if score >= 45 else navy_card)
 
-    market_name = {
-        "US": "السوق الأمريكي",
-        "TASI": "السوق السعودي",
-        "CRYPTO": "العملات الرقمية"
-    }.get(market, market)
+    if market == "US":
+        us_sess = get_us_session_label()
+        market_name = f"السوق الأمريكي ({us_sess})"
+    elif market == "TASI":
+        market_name = "السوق السعودي"
+    else:
+        market_name = "العملات الرقمية"
 
     currency = "SAR" if market == "TASI" else "USD"
     price = result["price"]
@@ -540,7 +562,7 @@ def create_dashboard(market, item, tf, result, events, hits):
     # 1. الترويسة العلوية
     panel_box(50, 30, WIDTH - 50, 185, fill=navy_header, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 108), "AI PRO MAX", 78, white, anchor="rm", use_rtl=False)
-    draw_smart(draw, (95, 108), f"{market_name}  |  {tf}", 54, accent_main, anchor="lm", use_rtl=True)
+    draw_smart(draw, (95, 108), f"{market_name}  |  {tf}", 48, accent_main, anchor="lm", use_rtl=True)
 
     # 2. لوحة السعر والتنبيهات
     panel_box(50, 205, WIDTH - 50, 770, fill=navy_panel, outline=accent_border, width=4)
@@ -548,7 +570,7 @@ def create_dashboard(market, item, tf, result, events, hits):
     symbol = str(item["symbol"])
     name = str(item.get("name", symbol))
 
-    draw_smart(draw, (WIDTH - 95, 290), f"{name} ({symbol})", 72, white, anchor="rm", use_rtl=True)
+    draw_smart(draw, (WIDTH - 95, 290), f"{name} ({symbol})", 68, white, anchor="rm", use_rtl=True)
 
     draw.rounded_rectangle((95, 265, 570, 365), radius=22, fill=accent_bg, outline=accent_border, width=3)
     draw_smart(draw, (332, 315), f"{direction} {result['change']:+.2f}%", 50, accent_main, anchor="mm", use_rtl=True)
@@ -584,12 +606,12 @@ def create_dashboard(market, item, tf, result, events, hits):
     draw.rounded_rectangle((95, 575, WIDTH - 95, 665), radius=18, fill=banner_bg, outline=banner_outline, width=2)
     draw_smart(draw, (WIDTH // 2, 620), alert_banner, 48, banner_color, anchor="mm", use_rtl=True)
 
-    draw_smart(draw, (WIDTH - 95, 715), f"السوق: {market_name}  |  الفريم: {tf}", 48, muted, anchor="rm", use_rtl=True)
+    draw_smart(draw, (WIDTH - 95, 715), f"السوق: {market_name}  |  الفريم: {tf}", 44, muted, anchor="rm", use_rtl=True)
     draw_smart(
         draw,
         (95, 715),
         f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}",
-        48,
+        46,
         green if result["near_weekly_breakout"] else gold,
         anchor="lm",
         use_rtl=True
@@ -702,11 +724,11 @@ def create_dashboard(market, item, tf, result, events, hits):
     return output
 
 # =========================================================
-# HTTP, FAST WEBHOOK SERVER & TELEGRAM (IMAGE ONLY)
+# HTTP, FAST WEBHOOK SERVER & TELEGRAM (IMAGE + COPYABLE SYMBOL)
 # =========================================================
 
 DEFAULT_HEADERS = {
-    "User-Agent": "AI-PRO-MAX/14.1",
+    "User-Agent": "AI-PRO-MAX/14.2",
     "Accept": "application/json,text/plain,*/*"
 }
 
@@ -891,13 +913,21 @@ async def telegram_text(session, token, chat, message):
             return False
     return True
 
-async def telegram_photo_only(session, token, chat, photo):
-    """إرسال لوحة التداول المصورة فقط بدون أي نص أو تعليق تحتها."""
+def _html_escape(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbol):
+    """إرسال لوحة التداول المصورة ومعها اسم الرمز فقط قابل للنسخ بلمسة واحدة أسفل اللوحة."""
     if not token or not chat:
         return False
     url = f"{TELEGRAM_API}/bot{token}/sendPhoto"
+    clean_sym = _html_escape(str(symbol).strip())
+    caption_html = f"<code>{clean_sym}</code>"
+
     form = aiohttp.FormData()
     form.add_field("chat_id", str(chat))
+    form.add_field("caption", caption_html)
+    form.add_field("parse_mode", "HTML")
     form.add_field("photo", photo, filename="AI_PRO_MAX.png", content_type="image/png")
     try:
         async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as response:
@@ -992,7 +1022,6 @@ def order_z_to_a_random(items):
     if not items:
         return []
     rev_sorted = sorted(items, key=lambda x: str(x.get("symbol", "")).upper(), reverse=True)
-    # تقسيم إلى شرائح من Z إلى A وخلط كل شريحة عشوائياً
     chunk_size = max(10, len(rev_sorted) // 12)
     mixed = []
     for i in range(0, len(rev_sorted), chunk_size):
@@ -1217,7 +1246,6 @@ async def get_crypto_symbols(session, force_refresh=False):
                 seen.add(sym)
                 usd_list.append({"symbol": sym, "name": item.get("name") or sym})
 
-    # 1- USDT (Z->A عشوائي) ثم 2- USD (Z->A عشوائي)
     ordered = order_z_to_a_random(usdt_list) + order_z_to_a_random(usd_list)
 
     if ordered:
@@ -1227,7 +1255,7 @@ async def get_crypto_symbols(session, force_refresh=False):
     return cached
 
 # =========================================================
-# BARS FETCHING & SMART AGGREGATION (3m, 5m, 15m, 1h, 4h)
+# BARS FETCHING & SMART AGGREGATION (PRE-MARKET + EXTENDED + REGULAR)
 # =========================================================
 
 def aggregate_bars(bars, factor):
@@ -1264,7 +1292,7 @@ def _parse_td_values(values):
             continue
     return bars
 
-async def td_fetch_multi_tf_batch(session, symbols_list):
+async def td_fetch_multi_tf_batch(session, symbols_list, include_prepost=False):
     out = {sym: {} for sym in symbols_list}
     if not TWELVE_KEY or not symbols_list or td_in_daily_cooldown():
         return out
@@ -1272,15 +1300,19 @@ async def td_fetch_multi_tf_batch(session, symbols_list):
     joined = ",".join(symbols_list)
     weight = len(symbols_list)
 
+    params_1m = {
+        "symbol": joined,
+        "interval": "1min",
+        "outputsize": 450,
+        "apikey": TWELVE_KEY
+    }
+    if include_prepost:
+        params_1m["prepost"] = "true"
+
     data_1m = await get_json(
         session,
         f"{TWELVE_API}/time_series",
-        params={
-            "symbol": joined,
-            "interval": "1min",
-            "outputsize": 450,
-            "apikey": TWELVE_KEY
-        },
+        params=params_1m,
         use_td_limiter=True,
         td_weight=weight
     )
@@ -1302,15 +1334,19 @@ async def td_fetch_multi_tf_batch(session, symbols_list):
                     if len(agg15) >= 30:
                         out[sym]["15m"] = agg15
 
+    params_1h = {
+        "symbol": joined,
+        "interval": "1h",
+        "outputsize": 200,
+        "apikey": TWELVE_KEY
+    }
+    if include_prepost:
+        params_1h["prepost"] = "true"
+
     data_1h = await get_json(
         session,
         f"{TWELVE_API}/time_series",
-        params={
-            "symbol": joined,
-            "interval": "1h",
-            "outputsize": 200,
-            "apikey": TWELVE_KEY
-        },
+        params=params_1h,
         use_td_limiter=True,
         td_weight=weight
     )
@@ -1726,7 +1762,7 @@ def signal_events(market, symbol, tf, result, item_name=""):
     return events
 
 # =========================================================
-# FAST PARALLEL SCAN & SEND DASHBOARD IMAGE ONLY
+# FAST PARALLEL SCAN & SEND (DASHBOARD + COPYABLE SYMBOL ONLY)
 # =========================================================
 
 async def send_dashboard(session, market, item, tf, result, events, hits):
@@ -1736,7 +1772,7 @@ async def send_dashboard(session, market, item, tf, result, events, hits):
 
     try:
         photo = await asyncio.to_thread(create_dashboard, market, item, tf, result, events, hits)
-        return await telegram_photo_only(session, token, chat, photo)
+        return await telegram_photo_with_copyable_symbol(session, token, chat, photo, item["symbol"])
     except Exception as exc:
         log.exception("Dashboard render error: %s", exc)
         return False
@@ -1762,8 +1798,9 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
         events = signal_events(market, symbol, tf, result, item.get("name", symbol))
 
         candidate_tuple = (item, tf, result, events, hits)
-        cand_rank = (result["score"], result["change"])
-        if best_candidate is None or cand_rank > (best_candidate[2]["score"], best_candidate[2]["change"]):
+        # ترتيب الأكثر ارتفاعاً أولاً (نسبة الصعود ثم الأولوية)
+        cand_rank = (result["change"], result["score"])
+        if best_candidate is None or cand_rank > (best_candidate[2]["change"], best_candidate[2]["score"]):
             best_candidate = candidate_tuple
 
         if (
@@ -1776,6 +1813,7 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
         ):
             messages.append(candidate_tuple)
 
+    # الترتيب حسب نسبة الصعود (الأكثر ارتفاعاً من الأعلى إلى الأقل)
     messages.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
     return messages, best_candidate
 
@@ -1811,7 +1849,12 @@ async def process_market(session, market, symbols):
 
     if market in ("US", "CRYPTO"):
         sym_list = [x["symbol"] for x in batch]
-        batch_bars = await td_fetch_multi_tf_batch(session, sym_list)
+        # للسوق الأمريكي: تفعيل prepost=True ليشمل ما قبل السوق والتداول الممتد
+        batch_bars = await td_fetch_multi_tf_batch(
+            session,
+            sym_list,
+            include_prepost=(market == "US")
+        )
         for item in batch:
             msgs, best = evaluate_bars_dict(market, item, batch_bars.get(item["symbol"], {}))
             reports.extend(msgs)
@@ -1833,6 +1876,7 @@ async def process_market(session, market, symbols):
                 if best:
                     candidates.append(best)
 
+    # ترتيب الأكثر ارتفاعاً (الأعلى نسبة صعود إلى الأقل)
     reports.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
     candidates.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
 
