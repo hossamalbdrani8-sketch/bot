@@ -26,14 +26,14 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V14.2 ULTRA PRO
-# US (PRE-MARKET + REGULAR + AFTER-HOURS) | TASI | CRYPTO (1-USDT, 2-USD)
-# TOP GAINERS RANKING + Z->A RANDOM + COPYABLE SYMBOL ONLY UNDER IMAGE
+# AI PRO MAX V15.0 LIGHTHOUSE PRO
+# US (PRE-MARKET + REGULAR + AFTER-HOURS + OVERNIGHT) | TASI | CRYPTO (1-USDT, 2-USD)
+# SIGNAL CARD + MULTI-TIMEFRAME RADAR + COPYABLE SYMBOL ONLY
 # TIMEFRAMES: 3m - 5m - 15m - 1h - 4h
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V14.2 ULTRA PRO"
+VERSION = "V15.0 LIGHTHOUSE"
 
 CHAT_ID = os.getenv("CHAT_ID", "")
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "")
@@ -44,7 +44,6 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "")
 US_TOKEN = os.getenv("US_TOKEN", "")
 WEBHOOK_BASE_URL = os.getenv("WEBHOOK_BASE_URL", "")
 
-SIFTING_KEY = SIFTING_API_KEY
 SAHMK_KEY = SAHMK_API_KEY
 TWELVE_KEY = TWELVEDATA_API_KEY
 
@@ -62,10 +61,7 @@ US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "4"))
 CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "3"))
 TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "4"))
 
-WORKERS = int(os.getenv("WORKERS", "3"))
 TASI_WORKERS = int(os.getenv("TASI_WORKERS", "2"))
-CRYPTO_WORKERS = int(os.getenv("CRYPTO_WORKERS", "2"))
-
 TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "8"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
@@ -85,9 +81,6 @@ TELEGRAM_API = "https://api.telegram.org"
 SAHMK_API = "https://api.sahmk.sa/api/v1"
 TWELVE_API = "https://api.twelvedata.com"
 
-WIDTH = 2400
-HEIGHT = 3000
-
 logging.basicConfig(
     level=logging.INFO,
     stream=sys.stdout,
@@ -101,24 +94,24 @@ UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 UPCOMING_SPLITS_CACHE = {"updated": 0.0, "US": {}, "TASI": {}}
 
 # =========================================================
-# US MARKET SESSION HELPER (PRE-MARKET / REGULAR / EXTENDED)
+# US MARKET SESSION HELPER (4 SESSIONS)
 # =========================================================
 
 def get_us_session_label():
-    """تحديد جلسة السوق الأمريكي الحالية بتوقيت نيويورك (ET)."""
     now_utc = datetime.now(timezone.utc)
-    # تقريب التوقيت الشرقي الأمريكي (UTC-5 / UTC-4)
     month = now_utc.month
     et_offset = -4 if 3 <= month <= 11 else -5
     now_et = now_utc + timedelta(hours=et_offset)
     if now_et.weekday() >= 5:
-        return "التداول الممتد"
+        return "التداول الليلي"
     mins = now_et.hour * 60 + now_et.minute
     if 240 <= mins < 570:       # 04:00 - 09:30 ET
-        return "ما قبل السوق"
+        return "قبل الافتتاح"
     if 570 <= mins < 960:       # 09:30 - 16:00 ET
-        return "السوق الرسمي"
-    return "التداول الممتد"     # 16:00 - 20:00+ ET
+        return "أثناء السوق"
+    if 960 <= mins < 1200:      # 16:00 - 20:00 ET
+        return "بعد الإغلاق"
+    return "التداول الليلي"
 
 # =========================================================
 # TWELVE DATA RATE LIMITER
@@ -430,7 +423,7 @@ def _is_arabic_char(ch):
         or (0xFE70 <= code <= 0xFEFF)
     )
 
-def draw_smart(draw, xy, text, size, fill, anchor="ra", use_rtl=True):
+def draw_smart(draw, xy, text, size, fill, anchor="la", use_rtl=True):
     s = rtl(text) if use_rtl else str(text)
     if not s:
         return
@@ -491,10 +484,6 @@ def fmt_num(value):
         return f"{v:,.5f}"
     return f"{v:,.6f}"
 
-def money(value, market):
-    currency = "SAR" if market == "TASI" else "USD"
-    return f"{fmt_num(value)} {currency}"
-
 def get_targets(market, symbol, tf):
     con = db()
     rows = con.execute("""
@@ -507,228 +496,294 @@ def get_targets(market, symbol, tf):
     return rows
 
 # =========================================================
-# DASHBOARD IMAGE (2400x3000 ULTRA HD)
+# 1. SIGNAL CARD IMAGE (LIGHTHOUSE STYLE — 1600x1950)
 # =========================================================
 
-def create_dashboard(market, item, tf, result, events, hits):
-    image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
-    draw = ImageDraw.Draw(image)
+def draw_shield(draw, cx, cy, size, fill, outline):
+    w = size * 0.44
+    h = size * 0.50
+    pts = [
+        (cx - w, cy - h),
+        (cx + w, cy - h),
+        (cx + w, cy + h * 0.1),
+        (cx, cy + h),
+        (cx - w, cy + h * 0.1),
+    ]
+    draw.polygon(pts, fill=fill, outline=outline)
 
-    is_up = result["change"] > 0
-    is_down = result["change"] < 0
-    score = result["score"]
-    is_pre_pump = result.get("pre_pump", False)
-    strong_liq = result.get("strong_liquidity", False)
+def create_signal_card(market, item, tf, result, events, hits):
+    W, H = 1600, 1950
+    img = Image.new("RGB", (W, H), "#0E100E")
+    draw = ImageDraw.Draw(img)
+
+    # تدرج دافئ داكن مطابق للصورة المرجعية
+    for y in range(H):
+        ratio = y / H
+        r = int(34 * (1 - ratio) + 12 * ratio)
+        g = int(33 * (1 - ratio) + 13 * ratio)
+        b = int(20 * (1 - ratio) + 12 * ratio)
+        draw.line([(0, y), (W, y)], fill=(r, g, b))
+
+    is_up = result["change"] >= 0
     split_info = result.get("reverse_split")
-    has_pos_news = result.get("positive_news", False)
+    border_col = "#FF4757" if (split_info or not is_up) else "#2ED573"
+    side_label = "SHORT" if (split_info or not is_up) else "LONG"
+    side_color = "#FF4757" if side_label == "SHORT" else "#2ED573"
 
-    white = "#F7FAFF"
-    green = "#18E082"
-    green_soft = "#0E3126"
-    green_border = "#22D480"
-    red = "#FF4D64"
-    red_soft = "#36111C"
-    red_border = "#F54960"
-    navy_header = "#0E2340"
-    navy_panel = "#0C1A2F"
-    navy_card = "#122642"
-    navy_border = "#26456C"
-    muted = "#B2C6DE"
-    gold = "#FFD15C"
-    gold_soft = "#2E2510"
-
-    accent_main = red if split_info else (green if (is_up or is_pre_pump or has_pos_news) else (red if is_down else gold))
-    accent_bg = red_soft if split_info else (green_soft if (is_up or is_pre_pump or has_pos_news) else (red_soft if is_down else "#2C2512"))
-    accent_border = red_border if split_info else (green_border if (is_up or is_pre_pump or has_pos_news) else (red_border if is_down else gold))
-
-    score_color = green if score >= 75 else (gold if score >= 45 else muted)
-    score_bg = green_soft if score >= 75 else (gold_soft if score >= 45 else navy_card)
-
-    if market == "US":
-        us_sess = get_us_session_label()
-        market_name = f"السوق الأمريكي ({us_sess})"
-    elif market == "TASI":
-        market_name = "السوق السعودي"
-    else:
-        market_name = "العملات الرقمية"
-
-    currency = "SAR" if market == "TASI" else "USD"
-    price = result["price"]
-    direction = "صاعد" if is_up else ("هابط" if is_down else "مستقر")
-
-    def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
-        draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
-
-    # 1. الترويسة العلوية
-    panel_box(50, 30, WIDTH - 50, 185, fill=navy_header, outline=accent_border, width=4)
-    draw_smart(draw, (WIDTH - 95, 108), "AI PRO MAX", 78, white, anchor="rm", use_rtl=False)
-    draw_smart(draw, (95, 108), f"{market_name}  |  {tf}", 48, accent_main, anchor="lm", use_rtl=True)
-
-    # 2. لوحة السعر والتنبيهات
-    panel_box(50, 205, WIDTH - 50, 770, fill=navy_panel, outline=accent_border, width=4)
+    # الإطار الخارجي المضيء
+    draw.rounded_rectangle((28, 28, W - 28, H - 28), radius=42, outline=border_col, width=6)
 
     symbol = str(item["symbol"])
     name = str(item.get("name", symbol))
 
-    draw_smart(draw, (WIDTH - 95, 290), f"{name} ({symbol})", 68, white, anchor="rm", use_rtl=True)
-
-    draw.rounded_rectangle((95, 265, 570, 365), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_smart(draw, (332, 315), f"{direction} {result['change']:+.2f}%", 50, accent_main, anchor="mm", use_rtl=True)
-
-    draw.rounded_rectangle((595, 265, 1095, 365), radius=22, fill=score_bg, outline=score_color, width=3)
-    draw_smart(draw, (845, 315), f"الأولوية: {score}/100", 50, score_color, anchor="mm", use_rtl=True)
-
-    price_text = f"{fmt_num(price)} {currency}"
-    draw_smart(draw, (WIDTH // 2, 470), price_text, 114, accent_main, anchor="mm", use_rtl=False)
-
-    active_alerts = []
-    if split_info:
-        active_alerts.append(f"تقسيم عكسي قبل القسم ({split_info['ratio']}) | {split_info['date']}")
-    if is_pre_pump:
-        active_alerts.append("وميض: قبل بمب قوي")
-    if has_pos_news:
-        active_alerts.append("خبر إيجابي")
-    if strong_liq:
-        active_alerts.append("سيولة قوية")
-    if hits:
-        hit_nums = ", ".join(f"#{n}" for n, _ in hits)
-        active_alerts.append(f"تحقق هدف {hit_nums}")
-    for ev in events:
-        clean_ev = str(ev).replace("🟢", "").replace("🔴", "").strip()
-        if clean_ev and clean_ev not in active_alerts:
-            active_alerts.append(clean_ev)
-
-    alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}"
-    banner_color = red if split_info else (green if (is_pre_pump or has_pos_news or strong_liq or result["near_weekly_breakout"] or hits) else gold)
-    banner_bg = red_soft if split_info else (green_soft if (is_pre_pump or has_pos_news or result["near_weekly_breakout"]) else navy_card)
-    banner_outline = red_border if split_info else (green_border if (is_pre_pump or has_pos_news or result["near_weekly_breakout"]) else navy_border)
-
-    draw.rounded_rectangle((95, 575, WIDTH - 95, 665), radius=18, fill=banner_bg, outline=banner_outline, width=2)
-    draw_smart(draw, (WIDTH // 2, 620), alert_banner, 48, banner_color, anchor="mm", use_rtl=True)
-
-    draw_smart(draw, (WIDTH - 95, 715), f"السوق: {market_name}  |  الفريم: {tf}", 44, muted, anchor="rm", use_rtl=True)
-    draw_smart(
-        draw,
-        (95, 715),
-        f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}",
-        46,
-        green if result["near_weekly_breakout"] else gold,
-        anchor="lm",
-        use_rtl=True
-    )
-
-    # 3. لوحة السيولة والمؤشرات
-    panel_box(50, 790, WIDTH - 50, 1345, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 845), "بيانات السيولة والمؤشرات", 62, gold, anchor="rm", use_rtl=True)
-
-    liq_text = f"قوية ({result.get('liquidity_score', 0):.0f}%)" if strong_liq else f"متوسطة ({result.get('liquidity_score', 0):.0f}%)"
-
-    metrics = [
-        ("الفوليوم", f"{result['volume']:,.0f}" if result["volume"] > 0 else "نشط", white, result["volume"] <= 0),
-        ("نشاط الفوليوم", f"{result['volume_ratio']:.2f}x", green if result["volume_ratio"] >= 1.25 else white, False),
-        ("RSI", f"{result['rsi']:.2f}" if result["rsi"] is not None else "--", green if (result["rsi"] and result["rsi"] >= 20) else white, False),
-        ("VWAP", fmt_num(result["vwap"]) if result["vwap"] is not None else "--", white, False),
-        ("قوة المشترين", f"{result['buyer_proxy']:.1f}%", green if result["buyer_proxy"] >= 50 else red, False),
-        ("السيولة", liq_text, green if strong_liq else muted, True)
-    ]
-
-    col_widths = 716
-    col_gap = 31
-    start_x_right = WIDTH - 95
-
-    for idx, (label, val_str, val_color, is_rtl_val) in enumerate(metrics):
-        row = idx // 3
-        col = idx % 3
-        box_x2 = start_x_right - col * (col_widths + col_gap)
-        box_x1 = box_x2 - col_widths
-        box_y1 = 900 + row * 210
-        box_y2 = box_y1 + 185
-
-        draw.rounded_rectangle((box_x1, box_y1, box_x2, box_y2), radius=22, fill=navy_card, outline=navy_border, width=2)
-        draw_smart(draw, (box_x2 - 24, box_y1 + 40), label, 48, muted, anchor="rm", use_rtl=True)
-        draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str), 52, val_color, anchor="mm", use_rtl=is_rtl_val)
-
-    # 4. لوحة منطقة الدخول ووقف الخسارة 2% والدعم والمقاومة و EMA
-    panel_box(50, 1365, WIDTH - 50, 1835, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 1418), "منطقة الدخول ووقف الخسارة والدعم والمقاومة", 60, gold, anchor="rm", use_rtl=True)
-
-    draw.rounded_rectangle((1235, 1475, WIDTH - 95, 1575), radius=20, fill=green_soft, outline=green_border, width=2)
-    draw_smart(
-        draw,
-        (WIDTH - 125, 1525),
-        f"منطقة الدخول: {fmt_num(result['entry_low'])} - {fmt_num(result['entry_high'])}",
-        46,
-        green,
-        anchor="rm",
-        use_rtl=True
-    )
-
-    draw.rounded_rectangle((95, 1475, 1205, 1575), radius=20, fill=red_soft, outline=red_border, width=2)
-    draw_smart(
-        draw,
-        (1175, 1525),
-        f"وقف خسارة (2%): {fmt_num(result['stop_loss'])}",
-        46,
-        red,
-        anchor="rm",
-        use_rtl=True
-    )
-
-    draw.rounded_rectangle((1235, 1595, WIDTH - 95, 1695), radius=20, fill=red_soft, outline=red_border, width=2)
-    draw_smart(draw, (WIDTH - 125, 1645), f"المقاومة: {fmt_num(result['resistance'])}", 48, red, anchor="rm", use_rtl=True)
-
-    draw.rounded_rectangle((95, 1595, 1205, 1695), radius=20, fill=green_soft, outline=green_border, width=2)
-    draw_smart(draw, (1175, 1645), f"الدعم: {fmt_num(result['support'])}", 48, green, anchor="rm", use_rtl=True)
-
-    ema_items = [f"EMA{p}: {fmt_num(v)}" for p, v in result["ema"].items() if v is not None]
-    ema_summary = "  |  ".join(ema_items) if ema_items else "EMA: --"
-    draw_smart(draw, (WIDTH // 2, 1765), ema_summary, 48, white, anchor="mm", use_rtl=False)
-
-    # 5. لوحة الأهداف العشرون (1 - 20)
-    panel_box(50, 1855, WIDTH - 50, 2855, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 1912), "الأهداف العشرون (1 - 20)", 64, gold, anchor="rm", use_rtl=True)
-
-    targets = get_targets(market, symbol, tf)
-    if targets:
-        col_w = 1090
-        col_gap_t = 30
-        row_h = 85
-        base_y = 1975
-
-        for idx, (number, target_price, hit) in enumerate(targets[:20]):
-            col = idx // 10
-            row = idx % 10
-            x2 = (WIDTH - 95) - col * (col_w + col_gap_t)
-            x1 = x2 - col_w
-            y1 = base_y + row * row_h
-            y2 = y1 + 73
-
-            row_fill = green_soft if hit else navy_card
-            row_outline = green_border if hit else navy_border
-            text_color = green if hit else white
-            status_mark = "تم" if hit else "هدف"
-
-            draw.rounded_rectangle((x1, y1, x2, y2), radius=16, fill=row_fill, outline=row_outline, width=2)
-            draw_smart(draw, (x2 - 22, y1 + 36), f"{status_mark} {number:02d}: {money(target_price, market)}", 47, text_color, anchor="rm", use_rtl=True)
+    if market == "US":
+        sub_market = f"USA | {get_us_session_label()}"
+    elif market == "TASI":
+        sub_market = "TASI | السوق السعودي"
     else:
-        draw_smart(draw, (WIDTH - 95, 2080), "تنتظر اكتمال بيانات ATR", 52, muted, anchor="rm", use_rtl=True)
+        sub_market = "CRYPTO | العملات الرقمية"
 
-    draw.line((65, 2875, WIDTH - 65, 2875), fill=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 2925), f"AI PRO MAX {VERSION}", 48, accent_main, anchor="rm", use_rtl=False)
-    draw_smart(draw, (95, 2925), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 48, muted, anchor="lm", use_rtl=False)
+    # الرأس العلوي: الرمز يسار، التاريخ وسط، LONG/SHORT يمين
+    draw_smart(draw, (85, 85), symbol, 64, "#FFFFFF", anchor="lm", use_rtl=False)
+    draw_smart(draw, (85, 152), f"{sub_market} ({tf})", 38, "#F5B041", anchor="lm", use_rtl=True)
 
-    output = io.BytesIO()
-    image.save(output, format="PNG", optimize=False, compress_level=3)
-    output.seek(0)
-    output.name = f"{symbol}_{tf}.png"
-    return output
+    now_str = datetime.now().strftime("%I:%M %p %d/%m/%y")
+    draw_smart(draw, (W // 2, 105), now_str, 42, "#E5E7EB", anchor="mm", use_rtl=False)
+    draw_smart(draw, (W - 85, 105), side_label, 52, side_color, anchor="rm", use_rtl=False)
+
+    # شريط التنبيهات الذكية (قبل البمب / خبر إيجابي / تقسيم عكسي مع التاريخ)
+    alerts = []
+    if split_info:
+        alerts.append(f"تقسيم عكسي قبل القسم ({split_info['ratio']}) | {split_info['date']}")
+    if result.get("pre_pump"):
+        alerts.append("وميض: قبل بمب قوي")
+    if result.get("positive_news"):
+        alerts.append("خبر إيجابي")
+    if result.get("strong_liquidity"):
+        alerts.append(f"سيولة قوية ({result.get('liquidity_score', 0):.0f}%)")
+
+    if alerts:
+        banner_bg = "#3A151B" if split_info else "#143524"
+        banner_bd = "#FF4757" if split_info else "#2ED573"
+        banner_fg = "#FF6B81" if split_info else "#2ED573"
+        draw.rounded_rectangle((85, 210, W - 85, 290), radius=20, fill=banner_bg, outline=banner_bd, width=3)
+        draw_smart(draw, (W // 2, 250), "  |  ".join(alerts[:2]), 38, banner_fg, anchor="mm", use_rtl=True)
+
+    # الجدول المركزي للمؤشرات (RISK, MOMENTUM, ZONE, CONFIRMATION, VOLUME)
+    label_x = 690
+    val_x = 735
+    y_cursor = 365
+    row_step = 102
+
+    # 1. RISK (3 دروع حسب مستوى المخاطرة)
+    draw_smart(draw, (label_x, y_cursor), "RISK", 42, "#F3F4F6", anchor="rm", use_rtl=False)
+    risk_shields = 1 if result["score"] >= 80 else (2 if result["score"] >= 55 else 3)
+    for idx in range(3):
+        scx = val_x + 36 + idx * 84
+        s_fill = "#FF4757" if idx < risk_shields else "#2F3542"
+        s_out = "#FF6B81" if idx < risk_shields else "#57606F"
+        draw_shield(draw, scx, y_cursor, 68, s_fill, s_out)
+
+    # 2. MOMENTUM / CHANGE %
+    y_cursor += row_step
+    draw_smart(draw, (label_x, y_cursor), "CHANGE %", 42, "#F3F4F6", anchor="rm", use_rtl=False)
+    draw_smart(
+        draw,
+        (val_x, y_cursor),
+        f"{result['change']:+.2f}%  (SCORE {result['score']}/100)",
+        42,
+        "#2ED573" if result["change"] >= 0 else "#FF4757",
+        anchor="lm",
+        use_rtl=False
+    )
+
+    # 3. ZONE (منطقة الدخول)
+    y_cursor += row_step
+    draw_smart(draw, (label_x, y_cursor), "ZONE", 42, "#F3F4F6", anchor="rm", use_rtl=False)
+    draw_smart(
+        draw,
+        (val_x, y_cursor),
+        f"{fmt_num(result['entry_low'])} - {fmt_num(result['entry_high'])}",
+        44,
+        "#F5B041",
+        anchor="lm",
+        use_rtl=False
+    )
+
+    # 4. CONFIRMATION (سعر التأكيد / السعر الحالي)
+    y_cursor += row_step
+    draw_smart(draw, (label_x, y_cursor), "CONFIRMATION", 42, "#F3F4F6", anchor="rm", use_rtl=False)
+    draw_smart(draw, (val_x, y_cursor), fmt_num(result["price"]), 44, "#4DA6FF", anchor="lm", use_rtl=False)
+
+    # 5. VOLUME (حجم الفوليوم ونشاطه)
+    y_cursor += row_step
+    draw_smart(draw, (label_x, y_cursor), "VOLUME", 42, "#F3F4F6", anchor="rm", use_rtl=False)
+    vol_txt = f"{result['volume']:,.0f} ({result['volume_ratio']:.2f}x)" if result["volume"] > 0 else f"نشط ({result['volume_ratio']:.2f}x)"
+    draw_smart(draw, (val_x, y_cursor), vol_txt, 42, "#E5E7EB", anchor="lm", use_rtl=True)
+
+    # 6. مسار الأهداف الأربعة (1 - 4) + دائرة وقف الخسارة 2%
+    targets = get_targets(market, symbol, tf)
+    t_prices = []
+    if targets and len(targets) >= 4:
+        t_prices = [(t[1], bool(t[2])) for t in targets[:4]]
+    else:
+        step = result["atr"] * 0.5 if (result["atr"] and result["atr"] > 0) else result["price"] * 0.01
+        t_prices = [(result["price"] + step * i, False) for i in range(1, 5)]
+
+    track_start_y = y_cursor + 125
+    circle_x = 640
+    bar_x = 562
+    circle_r = 38
+    node_gap = 108
+
+    # الخط الأخضر العمودي بجانب الأهداف الأربعة
+    draw.rounded_rectangle(
+        (bar_x, track_start_y - 30, bar_x + 12, track_start_y + node_gap * 3 + 30),
+        radius=6,
+        fill="#2ED573"
+    )
+
+    for idx, (tp_val, is_hit) in enumerate(t_prices):
+        cy = track_start_y + idx * node_gap
+        c_fill = "#20BF6B" if is_hit else "#2ED573"
+        draw.ellipse((circle_x - circle_r, cy - circle_r, circle_x + circle_r, cy + circle_r), fill=c_fill)
+        draw_smart(draw, (circle_x, cy), str(idx + 1), 38, "#FFFFFF", anchor="mm", use_rtl=False)
+        draw_smart(draw, (circle_x + 75, cy), fmt_num(tp_val), 46, "#2ED573", anchor="lm", use_rtl=False)
+
+    # دائرة وقف الخسارة 2% أسفل الأهداف
+    sl_y = track_start_y + 4 * node_gap
+    draw.ellipse(
+        (circle_x - circle_r, sl_y - circle_r, circle_x + circle_r, sl_y + circle_r),
+        fill="#7F8C8D",
+        outline="#FF4757",
+        width=6
+    )
+    draw_smart(draw, (circle_x + 75, sl_y), f"{fmt_num(result['stop_loss'])}  (SL 2%)", 44, "#D1D5DB", anchor="lm", use_rtl=False)
+
+    # التذييل السفلي
+    draw_smart(draw, (85, H - 235), "تحليل فني بالذكاء الاصطناعي", 36, "#E5E7EB", anchor="lm", use_rtl=True)
+
+    draw.rounded_rectangle((85, H - 185, 560, H - 105), radius=16, fill="#3B5BFD")
+    draw_smart(draw, (322, H - 145), "AI PRO MAX", 34, "#FFFFFF", anchor="mm", use_rtl=False)
+
+    draw.rounded_rectangle((W - 430, H - 185, W - 85, H - 105), radius=16, fill="#F39C12")
+    draw_smart(draw, (W - 257, H - 145), VERSION, 30, "#FFFFFF", anchor="mm", use_rtl=False)
+
+    draw_smart(draw, (85, H - 62), f"{name[:42]}  |  EMA50: {fmt_num(result['ema'].get(50))}  |  RSI: {result['rsi']:.1f}" if result["rsi"] else name[:45], 26, "#9CA3AF", anchor="lm", use_rtl=True)
+
+    out = io.BytesIO()
+    img.save(out, format="PNG", optimize=False, compress_level=3)
+    out.seek(0)
+    out.name = f"{symbol}_{tf}.png"
+    return out
 
 # =========================================================
-# HTTP, FAST WEBHOOK SERVER & TELEGRAM (IMAGE + COPYABLE SYMBOL)
+# 2. MULTI-TIMEFRAME RADAR BOARD (LIGHTHOUSE TABLE — 1600x1650)
+# =========================================================
+
+def create_radar_board(market, rows_data):
+    """
+    لوحة الرادار المجمّعة (مشابهة للصورة الثانية):
+    تعرض أقوى الفرص المرتبة حسب % التغير مع دوائر الفريمات (3m, 5m, 15m, 1h, 4h) وسهم الاتجاه العام.
+    """
+    rows_to_draw = rows_data[:6]
+    W = 1600
+    H = 380 + max(1, len(rows_to_draw)) * 210
+    img = Image.new("RGB", (W, H), "#17182B")
+    draw = ImageDraw.Draw(img)
+
+    if market == "US":
+        title_sub = f"USA | {get_us_session_label()}"
+    elif market == "TASI":
+        title_sub = "TASI | السوق السعودي"
+    else:
+        title_sub = "CRYPTO | 1-USDT / 2-USD"
+
+    draw_smart(draw, (W // 2, 65), "AI PRO MAX LIGHTHOUSE", 54, "#9CA3AF", anchor="mm", use_rtl=False)
+    draw_smart(draw, (W // 2, 125), title_sub, 38, "#2ED573", anchor="mm", use_rtl=True)
+
+    # ترويسة الأعمدة
+    header_y = 215
+    draw.line([(40, header_y - 35), (W - 40, header_y - 35)], fill="#2D304E", width=3)
+    draw_smart(draw, (280, header_y), "SYMBOL", 34, "#E5E7EB", anchor="mm", use_rtl=False)
+    draw_smart(draw, (860, header_y), "EVENTS (3m - 5m - 15m - 1h - 4h)", 34, "#E5E7EB", anchor="mm", use_rtl=False)
+    draw_smart(draw, (1430, header_y), "TA (AI)", 34, "#E5E7EB", anchor="mm", use_rtl=False)
+    draw.line([(40, header_y + 35), (W - 40, header_y + 35)], fill="#2D304E", width=3)
+
+    now_t = datetime.now().strftime("%I:%M %p")
+    now_d = datetime.now().strftime("%d/%m/%y")
+
+    for idx, entry in enumerate(rows_to_draw):
+        row_y = 350 + idx * 210
+        item = entry["item"]
+        tf_map = entry["tf_results"]
+        best_res = entry["best"]
+        sym = str(item["symbol"])
+
+        # الوقت والتاريخ يسار
+        draw_smart(draw, (115, row_y - 22), now_t, 28, "#D97706", anchor="mm", use_rtl=False)
+        draw_smart(draw, (115, row_y + 18), now_d, 26, "#D97706", anchor="mm", use_rtl=False)
+
+        # دائرة الرمز + اسم الرمز + نسبة التغير %
+        is_up = best_res["change"] >= 0
+        ring_col = "#2ED573" if is_up else "#FF4757"
+        draw.ellipse((205, row_y - 38, 281, row_y + 38), fill="#23253E", outline=ring_col, width=5)
+        draw_smart(draw, (243, row_y), sym[:3], 26, "#FFFFFF", anchor="mm", use_rtl=False)
+
+        draw_smart(draw, (305, row_y - 22), sym, 36, "#FFFFFF", anchor="lm", use_rtl=False)
+        draw_smart(
+            draw,
+            (305, row_y + 22),
+            f"{best_res['change']:+.2f}%",
+            30,
+            "#2ED573" if is_up else "#FF4757",
+            anchor="lm",
+            use_rtl=False
+        )
+
+        # دوائر الفريمات الخمسة في المنتصف
+        start_cx = 560
+        gap_cx = 135
+        r_node = 42
+        for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
+            cx = start_cx + f_idx * gap_cx
+            r_obj = tf_map.get(tf_name)
+            if r_obj:
+                up_tf = r_obj["change"] >= 0
+                c_fill = "#20BF6B" if up_tf else "#EB3B5A"
+                sig_count = "3" if r_obj.get("pre_pump") else ("2" if r_obj.get("strong_liquidity") else "1")
+                draw.ellipse((cx - r_node, row_y - r_node, cx + r_node, row_y + r_node), fill=c_fill, outline="#9CA3AF", width=3)
+                draw_smart(draw, (cx, row_y - 6), sig_count, 32, "#FFFFFF", anchor="mm", use_rtl=False)
+                draw_smart(draw, (cx - r_node + 6, row_y + r_node - 8), tf_name.upper(), 20, "#F3F4F6", anchor="lm", use_rtl=False)
+            else:
+                draw.ellipse((cx - r_node, row_y - r_node, cx + r_node, row_y + r_node), fill="#262842", outline="#4B5563", width=2)
+                draw_smart(draw, (cx, row_y), tf_name, 22, "#9CA3AF", anchor="mm", use_rtl=False)
+
+        # مثلث الاتجاه العام TA (AI) في اليمين
+        tx = 1430
+        if is_up:
+            tri = [(tx, row_y - 45), (tx - 48, row_y + 40), (tx + 48, row_y + 40)]
+            draw.polygon(tri, fill="#20BF6B")
+            draw_smart(draw, (tx, row_y + 12), "1", 28, "#FFFFFF", anchor="mm", use_rtl=False)
+        else:
+            tri = [(tx, row_y + 45), (tx - 48, row_y - 40), (tx + 48, row_y - 40)]
+            draw.polygon(tri, fill="#EB3B5A")
+            draw_smart(draw, (tx, row_y - 12), "2", 28, "#FFFFFF", anchor="mm", use_rtl=False)
+
+        draw.line([(40, row_y + 105), (W - 40, row_y + 105)], fill="#252742", width=2)
+
+    out = io.BytesIO()
+    img.save(out, format="PNG", optimize=False, compress_level=3)
+    out.seek(0)
+    out.name = f"{market}_RADAR.png"
+    return out
+
+# =========================================================
+# HTTP, FAST WEBHOOK SERVER & TELEGRAM
 # =========================================================
 
 DEFAULT_HEADERS = {
-    "User-Agent": "AI-PRO-MAX/14.2",
+    "User-Agent": "AI-PRO-MAX/15.0",
     "Accept": "application/json,text/plain,*/*"
 }
 
@@ -916,18 +971,17 @@ async def telegram_text(session, token, chat, message):
 def _html_escape(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbol):
-    """إرسال لوحة التداول المصورة ومعها اسم الرمز فقط قابل للنسخ بلمسة واحدة أسفل اللوحة."""
+async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbol_text=""):
+    """إرسال الصورة ومعها اسم الرمز فقط قابل للنسخ بلمسة واحدة أسفلها."""
     if not token or not chat:
         return False
     url = f"{TELEGRAM_API}/bot{token}/sendPhoto"
-    clean_sym = _html_escape(str(symbol).strip())
-    caption_html = f"<code>{clean_sym}</code>"
-
     form = aiohttp.FormData()
     form.add_field("chat_id", str(chat))
-    form.add_field("caption", caption_html)
-    form.add_field("parse_mode", "HTML")
+    if symbol_text:
+        clean_sym = _html_escape(str(symbol_text).strip())
+        form.add_field("caption", f"<code>{clean_sym}</code>")
+        form.add_field("parse_mode", "HTML")
     form.add_field("photo", photo, filename="AI_PRO_MAX.png", content_type="image/png")
     try:
         async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as response:
@@ -1018,7 +1072,6 @@ def get_reverse_split_alert(market, symbol, item_meta=None):
 # =========================================================
 
 def order_z_to_a_random(items):
-    """ترتيب عكسي من Z إلى A ثم خلط عشوائي لضمان عدم البدء بحرف A أبداً."""
     if not items:
         return []
     rev_sorted = sorted(items, key=lambda x: str(x.get("symbol", "")).upper(), reverse=True)
@@ -1201,11 +1254,6 @@ async def get_sa_symbols(session, force_refresh=False):
     return cached
 
 async def get_crypto_symbols(session, force_refresh=False):
-    """
-    العملات الرقمية:
-    1- أولوية أزواج USDT (Z -> A عشوائي)
-    2- يليها أزواج USD (Z -> A عشوائي)
-    """
     cached, updated_at = load_universe_with_age("CRYPTO")
     if cached and not force_refresh and (time.time() - updated_at < 86400):
         return cached
@@ -1255,7 +1303,7 @@ async def get_crypto_symbols(session, force_refresh=False):
     return cached
 
 # =========================================================
-# BARS FETCHING & SMART AGGREGATION (PRE-MARKET + EXTENDED + REGULAR)
+# BARS FETCHING & SMART AGGREGATION
 # =========================================================
 
 def aggregate_bars(bars, factor):
@@ -1762,19 +1810,30 @@ def signal_events(market, symbol, tf, result, item_name=""):
     return events
 
 # =========================================================
-# FAST PARALLEL SCAN & SEND (DASHBOARD + COPYABLE SYMBOL ONLY)
+# FAST PARALLEL SCAN & SEND (RADAR + SIGNAL CARD + COPYABLE SYMBOL)
 # =========================================================
 
-async def send_dashboard(session, market, item, tf, result, events, hits):
+async def send_signal_card_msg(session, market, item, tf, result, events, hits):
     token, chat = bot_details(market)
     if not token or not chat:
         return False
-
     try:
-        photo = await asyncio.to_thread(create_dashboard, market, item, tf, result, events, hits)
+        photo = await asyncio.to_thread(create_signal_card, market, item, tf, result, events, hits)
         return await telegram_photo_with_copyable_symbol(session, token, chat, photo, item["symbol"])
     except Exception as exc:
-        log.exception("Dashboard render error: %s", exc)
+        log.exception("Signal card render error: %s", exc)
+        return False
+
+async def send_radar_msg(session, market, radar_rows):
+    token, chat = bot_details(market)
+    if not token or not chat or not radar_rows:
+        return False
+    try:
+        photo = await asyncio.to_thread(create_radar_board, market, radar_rows)
+        top_sym = radar_rows[0]["item"]["symbol"]
+        return await telegram_photo_with_copyable_symbol(session, token, chat, photo, top_sym)
+    except Exception as exc:
+        log.exception("Radar render error: %s", exc)
         return False
 
 def evaluate_bars_dict(market, item, tf_bars_dict):
@@ -1782,6 +1841,7 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
     split_info = get_reverse_split_alert(market, symbol, item)
     messages = []
     best_candidate = None
+    tf_results = {}
 
     for tf in ALL_TIMEFRAMES:
         bars = tf_bars_dict.get(tf)
@@ -1793,12 +1853,12 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
         if market == "US" and result["price"] < US_MIN_PRICE:
             continue
 
+        tf_results[tf] = result
         create_targets(market, symbol, tf, result["price"], result["atr"])
         hits = update_targets(market, symbol, tf, bars[-1]["high"])
         events = signal_events(market, symbol, tf, result, item.get("name", symbol))
 
         candidate_tuple = (item, tf, result, events, hits)
-        # ترتيب الأكثر ارتفاعاً أولاً (نسبة الصعود ثم الأولوية)
         cand_rank = (result["change"], result["score"])
         if best_candidate is None or cand_rank > (best_candidate[2]["change"], best_candidate[2]["score"]):
             best_candidate = candidate_tuple
@@ -1813,9 +1873,15 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
         ):
             messages.append(candidate_tuple)
 
-    # الترتيب حسب نسبة الصعود (الأكثر ارتفاعاً من الأعلى إلى الأقل)
     messages.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
-    return messages, best_candidate
+    radar_entry = None
+    if best_candidate:
+        radar_entry = {
+            "item": item,
+            "tf_results": tf_results,
+            "best": best_candidate[2]
+        }
+    return messages, best_candidate, radar_entry
 
 async def process_market(session, market, symbols):
     if not symbols:
@@ -1846,20 +1912,22 @@ async def process_market(session, market, symbols):
 
     reports = []
     candidates = []
+    radar_rows = []
 
     if market in ("US", "CRYPTO"):
         sym_list = [x["symbol"] for x in batch]
-        # للسوق الأمريكي: تفعيل prepost=True ليشمل ما قبل السوق والتداول الممتد
         batch_bars = await td_fetch_multi_tf_batch(
             session,
             sym_list,
             include_prepost=(market == "US")
         )
         for item in batch:
-            msgs, best = evaluate_bars_dict(market, item, batch_bars.get(item["symbol"], {}))
+            msgs, best, r_entry = evaluate_bars_dict(market, item, batch_bars.get(item["symbol"], {}))
             reports.extend(msgs)
             if best:
                 candidates.append(best)
+            if r_entry:
+                radar_rows.append(r_entry)
     else:
         semaphore = asyncio.Semaphore(TASI_WORKERS)
 
@@ -1871,14 +1939,17 @@ async def process_market(session, market, symbols):
         tasi_res = await asyncio.gather(*(scan_tasi_item(it) for it in batch), return_exceptions=True)
         for res in tasi_res:
             if isinstance(res, tuple):
-                msgs, best = res
+                msgs, best, r_entry = res
                 reports.extend(msgs)
                 if best:
                     candidates.append(best)
+                if r_entry:
+                    radar_rows.append(r_entry)
 
     # ترتيب الأكثر ارتفاعاً (الأعلى نسبة صعود إلى الأقل)
     reports.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
     candidates.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
+    radar_rows.sort(key=lambda x: (x["best"]["change"], x["best"]["score"]), reverse=True)
 
     if not reports and SEND_TOP_ON_EMPTY and candidates:
         f_item, f_tf, f_res, f_ev, f_hits = candidates[0]
@@ -1887,12 +1958,19 @@ async def process_market(session, market, symbols):
 
     set_cursor(market, 0 if end >= len(symbols) else end)
 
-    top_reports = reports[:3]
+    # 1. إرسال لوحة الرادار المجمعة لأقوى فرص الدفعة
+    sent = 0
+    if radar_rows:
+        if await send_radar_msg(session, market, radar_rows):
+            sent += 1
+
+    # 2. إرسال بطاقة الصفقة التفصيلية لأعلى 2 فرص صعوداً + الرمز القابل للنسخ
+    top_reports = reports[:2]
     send_results = await asyncio.gather(
-        *(send_dashboard(session, market, it, tf, res, ev, h) for it, tf, res, ev, h in top_reports),
+        *(send_signal_card_msg(session, market, it, tf, res, ev, h) for it, tf, res, ev, h in top_reports),
         return_exceptions=True
     )
-    sent = sum(1 for x in send_results if x is True)
+    sent += sum(1 for x in send_results if x is True)
 
     log.info("%s scanned %s/%s | reports=%s | sent=%s", market, end, len(symbols), len(reports), sent)
 
