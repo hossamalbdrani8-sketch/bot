@@ -9,7 +9,7 @@ import asyncio
 import logging
 import sqlite3
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import aiohttp
 from aiohttp import web
@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.7 - 6 KEYS ONLY + DIRECT NO-FILTER SEND
+# AI PRO MAX V18.7.1 - 6 KEYS ONLY + DIRECT NO-FILTER SEND
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.7"
+VERSION = "V18.7.1"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -180,16 +180,6 @@ def db():
     """)
     con.commit()
     return con
-
-def save_state(market, symbol, tf, data):
-    con = db()
-    con.execute("""
-        INSERT INTO states VALUES(?,?,?,?,?)
-        ON CONFLICT(market, symbol, timeframe)
-        DO UPDATE SET data=excluded.data, updated=excluded.updated
-    """, (market, symbol, tf, json.dumps(data), time.time()))
-    con.commit()
-    con.close()
 
 def get_cursor(market):
     con = db()
@@ -628,9 +618,9 @@ async def get_sa_symbols(session):
     cached, updated_at = load_universe_with_age("TASI")
     if cached and (time.time() - updated_at < SAHMK_UNIVERSE_TTL):
         return cached
-    if not SAHMK_KEY:
+    if not SAHMK_API_KEY:
         return cached
-    data = await get_json(session, f"{SAHMK_API}/companies/", headers={"X-API-Key": SAHMK_KEY}, params={"market": "TASI", "limit": 500})
+    data = await get_json(session, f"{SAHMK_API}/companies/", headers={"X-API-Key": SAHMK_API_KEY}, params={"market": "TASI", "limit": 500})
     rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
@@ -738,8 +728,8 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
 
 async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
-    if SAHMK_KEY:
-        qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers={"X-API-Key": SAHMK_KEY})
+    if SAHMK_API_KEY:
+        qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers={"X-API-Key": SAHMK_API_KEY})
         if isinstance(qdata, dict):
             q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
             last_p = q.get("price") or q.get("close") or q.get("last_price") or q.get("current_price") or q.get("last")
