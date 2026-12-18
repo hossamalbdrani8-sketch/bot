@@ -26,14 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.1 - 24H ECO MODE (800 CREDITS/DAY SAFE)
-# US + CRYPTO (TWELVEDATA, ALTERNATING 1 CREDIT/CYCLE) & TASI (SAHMK)
-# NO US EXCLUSIONS | USDT-USD NO FUTURES | PRE-MARKET ALL MARKETS
-# NUMERIC VOLUME (NO %) | RISK 3-DOTS | STEALTH GLOBAL EXPLORER | 20 TARGETS
+# AI PRO MAX V18.2 - ULTRA ECO 24H + USDT PRIORITY + FAST US
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.1"
+VERSION = "V18.2"
 
 CHAT_ID = os.getenv("CHAT_ID", "")
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "")
@@ -43,10 +40,9 @@ TASI_TOKEN = os.getenv("TASI_TOKEN", "")
 US_TOKEN = os.getenv("US_TOKEN", "")
 WEBHOOK_BASE_URL = os.getenv("WEBHOOK_BASE_URL", "")
 
-# قراءة مفتاح Twelve Data بالاسمين معاً بدون أي تعارض
 TWELVE_KEY = (
-    os.getenv("TWELVDATA_API_KEY", "").strip()
-    or os.getenv("TWELVEDATA_API_KEY", "").strip()
+    os.getenv("TWELVEDATA_API_KEY", "").strip()
+    or os.getenv("TWELVDATA_API_KEY", "").strip()
 )
 SAHMK_KEY = SAHMK_API_KEY.strip()
 
@@ -59,19 +55,20 @@ US_CHAT = os.getenv("US_CHAT_ID", "") or GENERAL_CHAT
 TASI_CHAT = os.getenv("TASI_CHAT_ID", "") or GENERAL_CHAT
 CRYPTO_CHAT = os.getenv("CRYPTO_CHAT_ID", "") or GENERAL_CHAT
 
-# إعدادات وضع التوفير 24 ساعة (أقل من 800 نقطة يومياً و6/دقيقة كحد أقصى)
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "110"))
+# تقليل الاستهلاك أكثر للعمل 24 ساعة كاملة على 800 نقطة/يوم
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 US_BATCH_SIZE = int(os.getenv("US_BATCH_SIZE", "1"))
 CRYPTO_BATCH_SIZE = int(os.getenv("CRYPTO_BATCH_SIZE", "1"))
-TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "4"))
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "3"))
 
 TASI_WORKERS = int(os.getenv("TASI_WORKERS", "2"))
-TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "6"))
+TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "4"))
+TD_OUTPUTSIZE = int(os.getenv("TD_OUTPUTSIZE", "60"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = os.getenv("SEND_TOP_ON_EMPTY", "1").strip() in ("1", "true", "yes", "on")
 
-SAHMK_UNIVERSE_TTL = int(os.getenv("SAHMK_UNIVERSE_TTL", str(7 * 86400)))
+SAHMK_UNIVERSE_TTL = int(os.getenv("SAHMK_UNIVERSE_TTL", str(14 * 86400)))
 SAHMK_USE_HISTORICAL = os.getenv("SAHMK_USE_HISTORICAL", "0").strip() in ("1", "true", "yes", "on")
 
 WEB_HOST = "0.0.0.0"
@@ -121,7 +118,7 @@ UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 UPCOMING_SPLITS_CACHE = {"updated": 0.0, "US": {}, "TASI": {}}
 
 # =========================================================
-# PRE-MARKET & SESSION LABELS FOR ALL MARKETS
+# PRE-MARKET & SESSION LABELS
 # =========================================================
 
 def get_us_session_label():
@@ -158,11 +155,11 @@ def get_crypto_session_label():
     return "رصد مبكر قبل الزخم"
 
 # =========================================================
-# TWELVE DATA SAFE RATE LIMITER
+# TWELVE DATA RATE LIMITER
 # =========================================================
 
 class TwelveDataRateLimiter:
-    def __init__(self, max_calls=6, period=60.0):
+    def __init__(self, max_calls=4, period=60.0):
         self.max_calls = max(1, max_calls)
         self.period = period
         self.calls = deque()
@@ -175,7 +172,7 @@ class TwelveDataRateLimiter:
                 self.calls.popleft()
 
             if len(self.calls) + weight > self.max_calls and self.calls:
-                wait_for = self.period - (now - self.calls[0]) + 0.25
+                wait_for = self.period - (now - self.calls[0]) + 0.35
                 if wait_for > 0:
                     await asyncio.sleep(wait_for)
 
@@ -357,7 +354,7 @@ def get_live_ticks_bars(market, symbol):
     } for r in rows]
 
 # =========================================================
-# DUAL FONT SYSTEM (ARABIC + NUMBERS/SYMBOLS)
+# DUAL FONT SYSTEM
 # =========================================================
 
 _AR_FONT_CACHE = {}
@@ -529,7 +526,6 @@ def fmt_num(value):
     return f"{v:,.6f}"
 
 def fmt_exact_integer(value):
-    """تنسيق حجم التداول والسيولة كرقم صريح بدون أي نسبة مئوية."""
     if value is None or value <= 0:
         return "0"
     v = float(value)
@@ -555,15 +551,10 @@ def get_targets(market, symbol, tf):
     return rows
 
 # =========================================================
-# STEALTH GLOBAL MULTI-EXCHANGE EXPLORER (SILENT - NEVER SHOWN IN UI)
+# STEALTH GLOBAL PROBE (0 TD CREDITS)
 # =========================================================
 
 async def stealth_global_probe(session, market, symbol, base_price, base_volume):
-    """
-    مستكشف خفي يحسب السيولة وتدفق الأوامر عبر المنصات العالمية بصمت تام:
-    - لا يستهلك أي نقطة من Twelve Data.
-    - لا يتم إظهار اسم أي منصة في اللوحة نهائياً.
-    """
     stealth_boost = 0
     stealth_volume_add = 0.0
     stealth_risk_delta = 0
@@ -604,7 +595,7 @@ async def stealth_global_probe(session, market, symbol, base_price, base_volume)
     }
 
 # =========================================================
-# 1. FULL ARABIC TRADING DASHBOARD (2400x3350 ULTRA HD)
+# DASHBOARD & RADAR RENDERERS
 # =========================================================
 
 def create_arabic_dashboard(market, item, tf, result, events, hits):
@@ -661,12 +652,10 @@ def create_arabic_dashboard(market, item, tf, result, events, hits):
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
 
-    # 1. الترويسة العلوية
     panel_box(50, 30, WIDTH - 50, 185, fill=navy_header, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 108), "رادار الذكاء الاصطناعي المتقدم", 64, white, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 108), f"{market_name}  |  فريم {tf_ar}", 42, accent_main, anchor="lm", use_rtl=True)
 
-    # 2. لوحة الرمز والسعر ومقياس المخاطرة البصري (3 دوائر خضراء / حمراء)
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
 
     symbol = str(item["symbol"])
@@ -720,7 +709,6 @@ def create_arabic_dashboard(market, item, tf, result, events, hits):
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
 
-    # 3. لوحة حجم التداول والسيولة بالأرقام الصريحة (بدون أي نسبة %)
     panel_box(50, 835, WIDTH - 50, 1390, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 890), "رصد حجم التداول والسيولة بالأرقام والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
 
@@ -756,7 +744,6 @@ def create_arabic_dashboard(market, item, tf, result, events, hits):
         draw_smart(draw, (box_x2 - 24, box_y1 + 42), label, 40, muted, anchor="rm", use_rtl=True)
         draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str), 42, val_color, anchor="mm", use_rtl=True)
 
-    # 4. لوحة مناطق العرض والطلب + تأكيد الدخول (أزرق) + وقف الخسارة 2% (أحمر)
     panel_box(50, 1410, WIDTH - 50, 2010, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 1463), "تأكيد الدخول ووقف الخسارة ومناطق العرض والطلب", 56, gold, anchor="rm", use_rtl=True)
 
@@ -826,7 +813,6 @@ def create_arabic_dashboard(market, item, tf, result, events, hits):
         use_rtl=True
     )
 
-    # 5. لوحة الأهداف من 1 إلى 20
     panel_box(50, 2030, WIDTH - 50, 3200, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 2087), "الأهداف من 1 إلى 20", 62, gold, anchor="rm", use_rtl=True)
 
@@ -864,10 +850,6 @@ def create_arabic_dashboard(market, item, tf, result, events, hits):
     output.seek(0)
     output.name = f"{symbol}_{tf}.png"
     return output
-
-# =========================================================
-# 2. FULL ARABIC RADAR BOARD (MULTI-TIMEFRAME)
-# =========================================================
 
 def create_arabic_radar(market, rows_data):
     rows_to_draw = rows_data[:6]
@@ -946,11 +928,11 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, FAST WEBHOOK SERVER & TELEGRAM
+# HTTP, WEBHOOK & TELEGRAM
 # =========================================================
 
 DEFAULT_HEADERS = {
-    "User-Agent": "AI-PRO-MAX/18.1",
+    "User-Agent": "AI-PRO-MAX/18.2",
     "Accept": "application/json,text/plain,*/*"
 }
 
@@ -969,7 +951,6 @@ def set_td_daily_cooldown():
     now_utc = datetime.now(timezone.utc)
     next_reset = (now_utc + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
     TD_DAILY_COOLDOWN_UNTIL = next_reset.timestamp()
-    log.warning("Twelve Data daily quota reached; pausing TD calls until %s UTC", next_reset.strftime("%Y-%m-%d %H:%M"))
 
 async def get_json(session, url, headers=None, params=None, retries=2, use_td_limiter=False, td_weight=1, is_sahmk=False):
     if is_sahmk and sahmk_in_cooldown():
@@ -997,7 +978,6 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                     body_txt = await response.text()
                     if is_sahmk:
                         set_sahmk_cooldown(3600)
-                        log.warning("SAHMK rate limited (429): cooling down for 3600s")
                         return None
                     if use_td_limiter and ("daily" in body_txt.lower() or "day" in body_txt.lower()):
                         set_td_daily_cooldown()
@@ -1038,7 +1018,6 @@ def get_public_base_url():
 async def register_webhooks(session):
     base_url = get_public_base_url()
     if not base_url:
-        log.info("Webhook server listening on %s:%s (no public domain set)", WEB_HOST, WEB_PORT)
         return
 
     targets = [
@@ -1052,17 +1031,12 @@ async def register_webhooks(session):
         try:
             async with session.post(
                 f"{TELEGRAM_API}/bot{token}/setWebhook",
-                json={
-                    "url": hook_url,
-                    "max_connections": 80,
-                    "allowed_updates": ["message", "edited_message", "callback_query"]
-                },
+                json={"url": hook_url, "max_connections": 80, "allowed_updates": ["message", "edited_message", "callback_query"]},
                 timeout=aiohttp.ClientTimeout(total=10)
             ) as resp:
-                data = await resp.json(content_type=None)
-                log.info("Webhook %s -> %s | ok=%s", market, hook_url, data.get("ok"))
-        except Exception as exc:
-            log.warning("Webhook setup failed for %s: %s", market, exc)
+                await resp.json(content_type=None)
+        except Exception:
+            pass
 
 async def handle_health(request):
     return web.json_response({"status": "ok", "app": APP, "version": VERSION})
@@ -1073,25 +1047,16 @@ def make_webhook_handler(market):
             payload = await request.json()
         except Exception:
             payload = {}
-
         msg = payload.get("message") or payload.get("edited_message") or {}
         text = (msg.get("text") or "").strip()
         chat_id = (msg.get("chat") or {}).get("id")
-
         if text and chat_id:
             token, _ = bot_details(market)
-            if token:
-                cmd = text.split()[0].lower()
-                if cmd in ("/start", "/ping", "/status"):
-                    count = len(UNIVERSES_REF.get(market, []))
-                    pos = get_cursor(market)
-                    reply = (
-                        f"⚡ {APP} {VERSION} (24H ECO)\n"
-                        f"السوق: {market} | الحالة: نشط\n"
-                        f"الرموز: {count:,} | المؤشر: {pos:,}"
-                    )
-                    asyncio.create_task(telegram_text(request.app["http_session"], token, chat_id, reply))
-
+            if token and text.split()[0].lower() in ("/start", "/ping", "/status"):
+                count = len(UNIVERSES_REF.get(market, []))
+                pos = get_cursor(market)
+                reply = f"⚡ {APP} {VERSION} (ULTRA ECO 24H)\nالسوق: {market} | الرموز: {count:,} | المؤشر: {pos:,}"
+                asyncio.create_task(telegram_text(request.app["http_session"], token, chat_id, reply))
         return web.json_response({"ok": True})
     return handler
 
@@ -1108,7 +1073,6 @@ async def start_webhook_server(http_session):
     await runner.setup()
     site = web.TCPSite(runner, WEB_HOST, WEB_PORT)
     await site.start()
-    log.info("Fast Webhook server started on http://%s:%s", WEB_HOST, WEB_PORT)
     return runner
 
 async def telegram_text(session, token, chat, message):
@@ -1119,19 +1083,13 @@ async def telegram_text(session, token, chat, message):
         try:
             async with session.post(
                 url,
-                json={
-                    "chat_id": chat,
-                    "text": message[start:start + 3900],
-                    "disable_web_page_preview": True
-                },
+                json={"chat_id": chat, "text": message[start:start + 3900], "disable_web_page_preview": True},
                 timeout=aiohttp.ClientTimeout(total=15)
             ) as response:
                 data = await response.json(content_type=None)
                 if response.status != 200 or not data.get("ok"):
-                    log.error("Telegram text error: %s", data)
                     return False
-        except Exception as exc:
-            log.exception("Telegram error: %s", exc)
+        except Exception:
             return False
     return True
 
@@ -1152,12 +1110,8 @@ async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbo
     try:
         async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as response:
             data = await response.json(content_type=None)
-            if response.status != 200 or not data.get("ok"):
-                log.error("Telegram photo error: %s", data)
-                return False
-            return True
-    except Exception as exc:
-        log.exception("Photo send error: %s", exc)
+            return response.status == 200 and bool(data.get("ok"))
+    except Exception:
         return False
 
 def bot_details(market):
@@ -1178,7 +1132,7 @@ def get_reverse_split_alert(market, symbol, item_meta=None):
     return None
 
 # =========================================================
-# UNIVERSES (CACHED 7 DAYS TO SAVE API CREDITS)
+# UNIVERSES (USDT PRIORITY + 30-DAY CACHE TO SAVE CREDITS)
 # =========================================================
 
 def order_z_to_a_random(items):
@@ -1204,165 +1158,124 @@ def is_futures_contract(symbol, instrument_type="", name=""):
         return True
     return False
 
+DEFAULT_US_SEED = [
+    {"symbol": "NVDA", "name": "NVIDIA"},
+    {"symbol": "AAPL", "name": "Apple"},
+    {"symbol": "TSLA", "name": "Tesla"},
+    {"symbol": "MSFT", "name": "Microsoft"},
+    {"symbol": "AMZN", "name": "Amazon"},
+    {"symbol": "META", "name": "Meta"},
+    {"symbol": "AMD", "name": "AMD"},
+    {"symbol": "PLTR", "name": "Palantir"},
+]
+
+DEFAULT_CRYPTO_USDT_SEED = [
+    {"symbol": "BTC/USDT", "name": "Bitcoin"},
+    {"symbol": "ETH/USDT", "name": "Ethereum"},
+    {"symbol": "SOL/USDT", "name": "Solana"},
+    {"symbol": "BNB/USDT", "name": "BNB"},
+    {"symbol": "XRP/USDT", "name": "XRP"},
+    {"symbol": "DOGE/USDT", "name": "Dogecoin"},
+    {"symbol": "ADA/USDT", "name": "Cardano"},
+    {"symbol": "AVAX/USDT", "name": "Avalanche"},
+]
+
 async def get_us_symbols(session, force_refresh=False):
     cached, updated_at = load_universe_with_age("US")
-    if cached and not force_refresh and (time.time() - updated_at < 7 * 86400):
+    if cached and not force_refresh and (time.time() - updated_at < 30 * 86400):
         return cached
 
+    if not TWELVE_KEY:
+        return cached or DEFAULT_US_SEED
+
+    data = await get_json(
+        session,
+        f"{TWELVE_API}/stocks",
+        params={"country": "United States", "apikey": TWELVE_KEY, "format": "JSON"},
+        use_td_limiter=True
+    )
     symbols = []
     seen = set()
-
-    if TWELVE_KEY:
-        data = await get_json(
-            session,
-            f"{TWELVE_API}/stocks",
-            params={"country": "United States", "apikey": TWELVE_KEY, "format": "JSON"},
-            use_td_limiter=True
-        )
-        if data:
-            rows = data if isinstance(data, list) else data.get("data", [])
-            for item in rows:
-                symbol = str(item.get("symbol", "")).strip().upper()
-                inst_type = str(item.get("type", "")).strip().upper()
-                name = str(item.get("name", symbol)).strip()
-                if not symbol or symbol in seen:
-                    continue
-                if is_futures_contract(symbol, inst_type, name):
-                    continue
-                seen.add(symbol)
-                symbols.append({"symbol": symbol, "name": name or symbol})
+    if data:
+        rows = data if isinstance(data, list) else data.get("data", [])
+        for item in rows:
+            symbol = str(item.get("symbol", "")).strip().upper()
+            inst_type = str(item.get("type", "")).strip().upper()
+            name = str(item.get("name", symbol)).strip()
+            if not symbol or symbol in seen or is_futures_contract(symbol, inst_type, name):
+                continue
+            seen.add(symbol)
+            symbols.append({"symbol": symbol, "name": name or symbol})
 
     if symbols:
         ordered = order_z_to_a_random(symbols)
-        log.info("US symbols loaded (ALL US stocks, no exclusions, no futures): %s", len(ordered))
         save_universe("US", ordered)
         return ordered
-    return cached
+    return cached or DEFAULT_US_SEED
 
 async def get_sa_symbols(session, force_refresh=False):
     cached, updated_at = load_universe_with_age("TASI")
     age = time.time() - updated_at if updated_at > 0 else float("inf")
-
     if cached and not force_refresh and age < SAHMK_UNIVERSE_TTL:
-        log.info("SAUDI symbols loaded from cache: %s (age=%.0fs)", len(cached), age)
         return cached
 
-    if not SAHMK_KEY:
-        log.error("TASI ERROR: SAHMK_API_KEY is missing")
-        return cached
-
-    if sahmk_in_cooldown():
-        log.warning("SAHMK in cooldown; returning cached TASI symbols (%s)", len(cached))
+    if not SAHMK_KEY or sahmk_in_cooldown():
         return cached
 
     endpoint = f"{SAHMK_API}/companies/"
-    headers = {
-        "X-API-Key": SAHMK_KEY,
-        "Accept": "application/json"
-    }
-
+    headers = {"X-API-Key": SAHMK_KEY, "Accept": "application/json"}
     symbols = []
     seen = set()
     offset = 0
     page_size = 500
 
     while True:
-        params = {
-            "market": "TASI",
-            "limit": page_size,
-            "offset": offset
-        }
-
         try:
             async with session.get(
                 endpoint,
                 headers=headers,
-                params=params,
+                params={"market": "TASI", "limit": page_size, "offset": offset},
                 timeout=aiohttp.ClientTimeout(total=20)
             ) as response:
-                body = await response.text()
-
                 if response.status == 429:
                     set_sahmk_cooldown(3600)
-                    log.error("TASI API ERROR | status=429 (cooldown 3600s)")
                     return cached or symbols
-
                 if response.status != 200:
-                    log.error("TASI API ERROR | status=%s | body=%s", response.status, body[:500])
                     return cached or symbols
-
-                try:
-                    data = json.loads(body)
-                except Exception:
-                    log.error("TASI INVALID JSON: %s", body[:500])
-                    return cached or symbols
-
-                if isinstance(data, list):
-                    rows = data
-                elif isinstance(data, dict):
-                    rows = (
-                        data.get("results")
-                        or data.get("companies")
-                        or data.get("stocks")
-                        or data.get("items")
-                        or data.get("data")
-                        or []
-                    )
-                    if isinstance(rows, dict):
-                        rows = (
-                            rows.get("results")
-                            or rows.get("companies")
-                            or rows.get("items")
-                            or []
-                        )
-                else:
-                    rows = []
-
+                data = await response.json(content_type=None)
+                rows = data if isinstance(data, list) else (data.get("results") or data.get("data") or [])
                 if not isinstance(rows, list) or not rows:
                     break
-
                 for item in rows:
                     if not isinstance(item, dict):
                         continue
-                    symbol = str(
-                        item.get("symbol")
-                        or item.get("ticker")
-                        or item.get("code")
-                        or ""
-                    ).strip()
+                    symbol = str(item.get("symbol") or item.get("ticker") or item.get("code") or "").strip()
                     if not symbol or symbol in seen:
                         continue
                     seen.add(symbol)
-                    name = (
-                        item.get("name_ar")
-                        or item.get("name_en")
-                        or item.get("name")
-                        or symbol
-                    )
-                    symbols.append({"symbol": symbol, "name": str(name)})
-
+                    symbols.append({"symbol": symbol, "name": str(item.get("name_ar") or item.get("name") or symbol)})
                 if len(rows) < page_size:
                     break
                 offset += page_size
-
-        except Exception as exc:
-            log.exception("TASI FETCH ERROR: %s", exc)
+        except Exception:
             break
 
     if symbols:
         ordered = order_z_to_a_random(symbols)
-        log.info("TASI FINAL SYMBOL COUNT (Z->A random): %s", len(ordered))
         save_universe("TASI", ordered)
         return ordered
     return cached
 
 async def get_crypto_symbols(session, force_refresh=False):
     cached, updated_at = load_universe_with_age("CRYPTO")
-    if cached and not force_refresh and (time.time() - updated_at < 7 * 86400):
-        return cached
+    if cached and not force_refresh and (time.time() - updated_at < 30 * 86400):
+        # تأكيد أولوية USDT في الكاش الموجود
+        usdt_c = [x for x in cached if "USDT" in str(x.get("symbol", "")).upper()]
+        usd_c = [x for x in cached if "USDT" not in str(x.get("symbol", "")).upper()]
+        return usdt_c + usd_c
 
     if not TWELVE_KEY:
-        return cached
+        return cached or DEFAULT_CRYPTO_USDT_SEED
 
     data = await get_json(
         session,
@@ -1379,16 +1292,10 @@ async def get_crypto_symbols(session, force_refresh=False):
     for item in rows:
         sym = str(item.get("symbol", "")).strip().upper()
         name = str(item.get("name") or sym).strip()
-        if not sym or sym in seen:
+        if not sym or sym in seen or is_futures_contract(sym, "", name):
             continue
-
-        if is_futures_contract(sym, "", name):
-            continue
-
         if "/" in sym:
             base, quote = sym.split("/", 1)
-            base = base.strip().upper()
-            quote = quote.strip().upper()
             if base.endswith(("3L", "3S", "5L", "5S", "UP", "DOWN", "BULL", "BEAR")):
                 continue
             if quote == "USDT":
@@ -1397,24 +1304,22 @@ async def get_crypto_symbols(session, force_refresh=False):
             elif quote == "USD":
                 seen.add(sym)
                 usd_list.append({"symbol": sym, "name": name})
-        else:
-            if sym.endswith("USDT"):
-                seen.add(sym)
-                usdt_list.append({"symbol": sym, "name": name})
-            elif sym.endswith("USD"):
-                seen.add(sym)
-                usd_list.append({"symbol": sym, "name": name})
+        elif sym.endswith("USDT"):
+            seen.add(sym)
+            usdt_list.append({"symbol": sym, "name": name})
+        elif sym.endswith("USD"):
+            seen.add(sym)
+            usd_list.append({"symbol": sym, "name": name})
 
+    # أولوية قصوى لـ USDT أولاً ثم USD
     ordered = order_z_to_a_random(usdt_list) + order_z_to_a_random(usd_list)
-
     if ordered:
-        log.info("CRYPTO symbols (1-USDT=%s, 2-USD=%s | NO FUTURES | Z->A random)", len(usdt_list), len(usd_list))
         save_universe("CRYPTO", ordered)
         return ordered
-    return cached
+    return cached or DEFAULT_CRYPTO_USDT_SEED
 
 # =========================================================
-# 24H ECO BARS FETCHING (1 CREDIT PER SYMBOL, LOCAL MULTI-TF)
+# ECO BARS FETCHING (1 CREDIT, LOCAL MULTI-TF)
 # =========================================================
 
 def aggregate_bars(bars, factor):
@@ -1442,8 +1347,7 @@ def ensure_min_bars(bars, min_len=30):
         return bars
     pad_needed = min_len - len(bars)
     first = bars[0]
-    padded = [dict(first) for _ in range(pad_needed)]
-    return padded + list(bars)
+    return [dict(first) for _ in range(pad_needed)] + list(bars)
 
 def _parse_td_values(values):
     bars = []
@@ -1462,7 +1366,6 @@ def _parse_td_values(values):
     return bars
 
 async def td_fetch_multi_tf_batch(session, symbols_list, include_prepost=False):
-    """جلب فريم واحد فقط (5min) وتوليف باقي الفريمات محلياً = نقطة واحدة فقط لكل رمز!"""
     out = {sym: {} for sym in symbols_list}
     if not TWELVE_KEY or not symbols_list or td_in_daily_cooldown():
         return out
@@ -1472,8 +1375,8 @@ async def td_fetch_multi_tf_batch(session, symbols_list, include_prepost=False):
 
     params_5m = {
         "symbol": joined,
-        "interval": "5min",
-        "outputsize": 120,
+        "interval": "15min",
+        "outputsize": TD_OUTPUTSIZE,
         "apikey": TWELVE_KEY
     }
     if include_prepost:
@@ -1493,15 +1396,15 @@ async def td_fetch_multi_tf_batch(session, symbols_list, include_prepost=False):
 
     for sym in symbols_list:
         entry_5 = raw_5m.get(sym)
-        bars_5 = _parse_td_values(entry_5.get("values")) if isinstance(entry_5, dict) else []
-        if not bars_5:
+        bars_15 = _parse_td_values(entry_5.get("values")) if isinstance(entry_5, dict) else []
+        if not bars_15:
             continue
 
-        out[sym]["3m"] = ensure_min_bars(bars_5, 30)
-        out[sym]["5m"] = ensure_min_bars(bars_5, 30)
-        out[sym]["15m"] = ensure_min_bars(aggregate_bars(bars_5, 3) or bars_5, 30)
-        out[sym]["1h"] = ensure_min_bars(aggregate_bars(bars_5, 12) or bars_5, 30)
-        out[sym]["4h"] = ensure_min_bars(aggregate_bars(bars_5, 48) or bars_5, 30)
+        out[sym]["3m"] = ensure_min_bars(bars_15, 30)
+        out[sym]["5m"] = ensure_min_bars(bars_15, 30)
+        out[sym]["15m"] = ensure_min_bars(bars_15, 30)
+        out[sym]["1h"] = ensure_min_bars(aggregate_bars(bars_15, 4) or bars_15, 30)
+        out[sym]["4h"] = ensure_min_bars(aggregate_bars(bars_15, 16) or bars_15, 30)
 
     return out
 
@@ -1512,34 +1415,6 @@ async def sa_bars_all_tf(session, symbol):
 
     clean_sym = symbol.replace(".SR", "").strip()
     headers = {"X-API-Key": SAHMK_KEY}
-
-    if SAHMK_USE_HISTORICAL:
-        data = await get_json(
-            session,
-            f"{SAHMK_API}/historical/{clean_sym}/",
-            headers=headers,
-            params={
-                "interval": "15min",
-                "from": (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d"),
-                "to": datetime.now().strftime("%Y-%m-%d"),
-                "limit": 240
-            },
-            is_sahmk=True
-        )
-        if data:
-            rows = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            bars = [{
-                "open": float(x["open"]),
-                "high": float(x["high"]),
-                "low": float(x["low"]),
-                "close": float(x["close"]),
-                "volume": float(x["volume"]),
-                "time": x.get("date")
-            } for x in rows if all(k in x for k in ("open", "high", "low", "close", "volume"))]
-            if bars:
-                result_tfs["15m"] = ensure_min_bars(bars, 30)
-                agg1h = aggregate_bars(bars, 4)
-                result_tfs["1h"] = ensure_min_bars(agg1h or bars, 30)
 
     qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers=headers, is_sahmk=True)
     if isinstance(qdata, dict):
@@ -1559,14 +1434,13 @@ async def sa_bars_all_tf(session, symbol):
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if ticks:
         for tf_name, fac in (("3m", 1), ("5m", 1), ("15m", 2), ("1h", 4), ("4h", 8)):
-            if tf_name not in result_tfs:
-                agg = aggregate_bars(ticks, fac)
-                result_tfs[tf_name] = ensure_min_bars(agg or ticks, 30)
+            agg = aggregate_bars(ticks, fac)
+            result_tfs[tf_name] = ensure_min_bars(agg or ticks, 30)
 
     return result_tfs
 
 # =========================================================
-# INDICATORS: NUMERIC VOLUME, RISK (3-DOTS), SUPPLY/DEMAND, MTF
+# INDICATORS & ANALYSIS
 # =========================================================
 
 def ema(values, period):
@@ -1618,7 +1492,6 @@ def weekly_candles_count(tf):
 
 def calculate_score(price, change_pct, current_rsi, current_vwap, emas, volume_ratio, buyer_proxy, accumulation, near_weekly, pre_pump, positive_news, htf_confirmed, stealth_boost=0):
     score = 15 + stealth_boost
-
     if change_pct >= 20.0:
         score += 24
     elif change_pct >= 10.0:
@@ -1663,13 +1536,11 @@ def calculate_score(price, change_pct, current_rsi, current_vwap, emas, volume_r
         score += 8
     if current_rsi is not None and (20 <= current_rsi <= 35 or current_rsi >= 55):
         score += 4
-
     return max(10, min(100, int(round(score))))
 
 def analyze(bars, tf="15m", split_info=None, higher_tf_bars=None, stealth_data=None):
     if len(bars) < 30:
         return None
-
     stealth_data = stealth_data or {}
     closes = [x["close"] for x in bars]
     volumes = [x["volume"] for x in bars]
@@ -1730,7 +1601,6 @@ def analyze(bars, tf="15m", split_info=None, higher_tf_bars=None, stealth_data=N
 
     liquidity_value = price * raw_vol if raw_vol > 0 else 0.0
     strong_liquidity = (volume_ratio >= 1.25 and buyer_proxy >= 50)
-
     change_pct = ((price / previous) - 1) * 100 if previous else 0
 
     htf_confirmed = False
@@ -1748,17 +1618,8 @@ def analyze(bars, tf="15m", split_info=None, higher_tf_bars=None, stealth_data=N
         else:
             htf_status_ar = "هابط على الفريم الأكبر"
 
-    pre_pump = (
-        strong_liquidity
-        and price >= previous
-        and change_pct >= 0.05
-        and (near_weekly_breakout or accumulation or volume_ratio >= 1.3)
-    )
-
-    positive_news = (
-        (change_pct >= 4.0 and volume_ratio >= 1.8 and buyer_proxy >= 65)
-        or (near_weekly_breakout and volume_ratio >= 2.2)
-    )
+    pre_pump = strong_liquidity and price >= previous and change_pct >= 0.05 and (near_weekly_breakout or accumulation or volume_ratio >= 1.3)
+    positive_news = (change_pct >= 4.0 and volume_ratio >= 1.8 and buyer_proxy >= 65) or (near_weekly_breakout and volume_ratio >= 2.2)
 
     anchor_level = current_vwap if (current_vwap and abs(price - current_vwap) / price <= 0.03) else price
     spread_atr = (current_atr * 0.25) if current_atr else (price * 0.005)
@@ -1766,12 +1627,7 @@ def analyze(bars, tf="15m", split_info=None, higher_tf_bars=None, stealth_data=N
     entry_high = max(entry_low, price + (spread_atr * 0.35))
     entry_mid = (entry_low + entry_high) / 2.0
     stop_loss = entry_mid * (1.0 - (STOP_LOSS_PCT / 100.0))
-
-    entry_confirmed = (
-        price >= previous
-        and buyer_proxy >= 52
-        and (htf_confirmed or breakout_detected or strong_liquidity)
-    )
+    entry_confirmed = (price >= previous and buyer_proxy >= 52 and (htf_confirmed or breakout_detected or strong_liquidity))
 
     score = calculate_score(
         price, change_pct, current_rsi, current_vwap, emas,
@@ -1792,140 +1648,62 @@ def analyze(bars, tf="15m", split_info=None, higher_tf_bars=None, stealth_data=N
     risk_level = max(1, min(3, risk_points))
 
     return {
-        "price": price,
-        "previous": previous,
-        "change": change_pct,
-        "rsi": current_rsi,
-        "atr": current_atr,
-        "vwap": current_vwap,
-        "ema": emas,
-        "volume": raw_vol,
-        "avg_volume": avg_volume,
-        "liquidity_value": liquidity_value,
-        "volume_ratio": volume_ratio,
-        "support": support,
-        "resistance": resistance,
-        "demand_low": demand_low,
-        "demand_high": demand_high,
-        "supply_low": supply_low,
-        "supply_high": supply_high,
-        "weekly_resistance": weekly_resistance,
-        "near_weekly_breakout": near_weekly_breakout,
-        "breakout_detected": breakout_detected,
-        "breakout_label_ar": breakout_label_ar,
-        "accumulation": accumulation,
-        "strong_liquidity": strong_liquidity,
-        "htf_confirmed": htf_confirmed,
-        "htf_status_ar": htf_status_ar,
-        "pre_pump": pre_pump,
-        "positive_news": positive_news,
-        "reverse_split": split_info,
-        "entry_low": entry_low,
-        "entry_high": entry_high,
-        "entry_confirmed": entry_confirmed,
-        "stop_loss": stop_loss,
-        "buyer_proxy": buyer_proxy,
-        "risk_level": risk_level,
-        "score": score
+        "price": price, "previous": previous, "change": change_pct,
+        "rsi": current_rsi, "atr": current_atr, "vwap": current_vwap, "ema": emas,
+        "volume": raw_vol, "avg_volume": avg_volume, "liquidity_value": liquidity_value,
+        "volume_ratio": volume_ratio, "support": support, "resistance": resistance,
+        "demand_low": demand_low, "demand_high": demand_high,
+        "supply_low": supply_low, "supply_high": supply_high,
+        "weekly_resistance": weekly_resistance, "near_weekly_breakout": near_weekly_breakout,
+        "breakout_detected": breakout_detected, "breakout_label_ar": breakout_label_ar,
+        "accumulation": accumulation, "strong_liquidity": strong_liquidity,
+        "htf_confirmed": htf_confirmed, "htf_status_ar": htf_status_ar,
+        "pre_pump": pre_pump, "positive_news": positive_news, "reverse_split": split_info,
+        "entry_low": entry_low, "entry_high": entry_high, "entry_confirmed": entry_confirmed,
+        "stop_loss": stop_loss, "buyer_proxy": buyer_proxy, "risk_level": risk_level, "score": score
     }
-
-# =========================================================
-# TARGETS 1-20 & EVENTS
-# =========================================================
 
 def create_targets(market, symbol, tf, price, current_atr):
     step = current_atr * 0.5 if (current_atr and current_atr > 0) else (price * 0.01)
     if step <= 0:
         return
     con = db()
-    existing = con.execute(
-        "SELECT COUNT(*) FROM targets WHERE market=? AND symbol=? AND timeframe=?",
-        (market, symbol, tf)
-    ).fetchone()[0]
+    existing = con.execute("SELECT COUNT(*) FROM targets WHERE market=? AND symbol=? AND timeframe=?", (market, symbol, tf)).fetchone()[0]
     if existing:
         con.close()
         return
     for number in range(1, 21):
-        target_price = price + step * number
-        con.execute(
-            "INSERT OR IGNORE INTO targets VALUES(?,?,?,?,?,?,?)",
-            (market, symbol, tf, number, target_price, 0, time.time())
-        )
+        con.execute("INSERT OR IGNORE INTO targets VALUES(?,?,?,?,?,?,?)", (market, symbol, tf, number, price + step * number, 0, time.time()))
     con.commit()
     con.close()
 
 def update_targets(market, symbol, tf, high):
     con = db()
-    rows = con.execute(
-        "SELECT target_no, target_price FROM targets WHERE market=? AND symbol=? AND timeframe=? AND hit=0 ORDER BY target_no",
-        (market, symbol, tf)
-    ).fetchall()
+    rows = con.execute("SELECT target_no, target_price FROM targets WHERE market=? AND symbol=? AND timeframe=? AND hit=0 ORDER BY target_no", (market, symbol, tf)).fetchall()
     hits = []
     for number, target_price in rows:
         if high >= target_price:
-            con.execute(
-                "UPDATE targets SET hit=1 WHERE market=? AND symbol=? AND timeframe=? AND target_no=?",
-                (market, symbol, tf, number)
-            )
+            con.execute("UPDATE targets SET hit=1 WHERE market=? AND symbol=? AND timeframe=? AND target_no=?", (market, symbol, tf, number))
             hits.append((number, target_price))
     con.commit()
     con.close()
     return hits
 
 def signal_events(market, symbol, tf, result, item_name=""):
-    old = get_state(market, symbol, tf)
-    price = result["price"]
-    current_rsi = result["rsi"]
     events = []
-
-    if not old:
-        old = {
-            "price": price,
-            "rsi": current_rsi,
-            "ema": {},
-            "volume_ratio": 0,
-            "accumulation": False,
-            "near_weekly_breakout": False,
-            "strong_liquidity": False,
-            "pre_pump": False,
-            "name": item_name
-        }
-
     if result.get("reverse_split"):
         sp = result["reverse_split"]
         events.append(f"تقسيم عكسي قبل القسم ({sp['ratio']}) | {sp['date']}")
-
     if result.get("pre_pump"):
         events.append("وميض: قبل بمب قوي")
-
     if result.get("positive_news"):
         events.append("خبر إيجابي")
-
     if result.get("strong_liquidity"):
         events.append(f"سيولة مرتفعة ({fmt_exact_integer(result['volume'])})")
-
     if result.get("breakout_detected"):
         events.append(result["breakout_label_ar"])
-
-    if result["accumulation"] and not old.get("accumulation", False):
-        events.append("رصد تجميع سعري")
-
-    save_state(market, symbol, tf, {
-        "price": price,
-        "rsi": current_rsi,
-        "ema": {str(k): (price >= v if v is not None else None) for k, v in result["ema"].items()},
-        "volume_ratio": result["volume_ratio"],
-        "accumulation": result["accumulation"],
-        "near_weekly_breakout": result["near_weekly_breakout"],
-        "strong_liquidity": result.get("strong_liquidity", False),
-        "pre_pump": result.get("pre_pump", False),
-        "name": item_name
-    })
+    save_state(market, symbol, tf, {"price": result["price"], "name": item_name})
     return events
-
-# =========================================================
-# FAST PARALLEL SCAN & SEND
-# =========================================================
 
 async def send_dashboard_msg(session, market, item, tf, result, events, hits):
     token, chat = bot_details(market)
@@ -1934,8 +1712,7 @@ async def send_dashboard_msg(session, market, item, tf, result, events, hits):
     try:
         photo = await asyncio.to_thread(create_arabic_dashboard, market, item, tf, result, events, hits)
         return await telegram_photo_with_copyable_symbol(session, token, chat, photo, item["symbol"])
-    except Exception as exc:
-        log.exception("Dashboard render error: %s", exc)
+    except Exception:
         return False
 
 async def send_radar_msg(session, market, radar_rows):
@@ -1944,10 +1721,8 @@ async def send_radar_msg(session, market, radar_rows):
         return False
     try:
         photo = await asyncio.to_thread(create_arabic_radar, market, radar_rows)
-        top_sym = radar_rows[0]["item"]["symbol"]
-        return await telegram_photo_with_copyable_symbol(session, token, chat, photo, top_sym)
-    except Exception as exc:
-        log.exception("Radar render error: %s", exc)
+        return await telegram_photo_with_copyable_symbol(session, token, chat, photo, radar_rows[0]["item"]["symbol"])
+    except Exception:
         return False
 
 def evaluate_bars_dict(market, item, tf_bars_dict, stealth_data=None):
@@ -1963,67 +1738,32 @@ def evaluate_bars_dict(market, item, tf_bars_dict, stealth_data=None):
             continue
         htf_name = HIGHER_TF_MAP.get(tf, "1h")
         htf_bars = tf_bars_dict.get(htf_name) if htf_name != tf else None
-
-        result = analyze(
-            bars,
-            tf,
-            split_info=split_info,
-            higher_tf_bars=htf_bars,
-            stealth_data=stealth_data
-        )
+        result = analyze(bars, tf, split_info=split_info, higher_tf_bars=htf_bars, stealth_data=stealth_data)
         if not result:
             continue
-
         tf_results[tf] = result
         create_targets(market, symbol, tf, result["price"], result["atr"])
         hits = update_targets(market, symbol, tf, bars[-1]["high"])
         events = signal_events(market, symbol, tf, result, item.get("name", symbol))
-
-        candidate_tuple = (item, tf, result, events, hits)
-        cand_rank = (result["change"], result["score"])
-        if best_candidate is None or cand_rank > (best_candidate[2]["change"], best_candidate[2]["score"]):
-            best_candidate = candidate_tuple
-
-        if (
-            split_info
-            or events
-            or hits
-            or result.get("pre_pump")
-            or result.get("positive_news")
-            or result.get("strong_liquidity")
-            or result.get("entry_confirmed")
-        ):
-            messages.append(candidate_tuple)
+        cand = (item, tf, result, events, hits)
+        if best_candidate is None or (result["change"], result["score"]) > (best_candidate[2]["change"], best_candidate[2]["score"]):
+            best_candidate = cand
+        if split_info or events or hits or result.get("pre_pump") or result.get("positive_news") or result.get("strong_liquidity") or result.get("entry_confirmed"):
+            messages.append(cand)
 
     messages.sort(key=lambda x: (x[2]["change"], x[2]["score"]), reverse=True)
-    radar_entry = None
-    if best_candidate:
-        radar_entry = {
-            "item": item,
-            "tf_results": tf_results,
-            "best": best_candidate[2]
-        }
+    radar_entry = {"item": item, "tf_results": tf_results, "best": best_candidate[2]} if best_candidate else None
     return messages, best_candidate, radar_entry
 
 async def process_market(session, market, symbols):
     if not symbols:
         return
-
     if market == "TASI" and sahmk_in_cooldown():
-        log.info("TASI skipped due to SAHMK rate-limit cooldown")
         return
-
     if market in ("US", "CRYPTO") and td_in_daily_cooldown():
-        log.info("%s skipped due to Twelve Data daily cooldown", market)
         return
 
-    if market == "CRYPTO":
-        batch_len = CRYPTO_BATCH_SIZE
-    elif market == "TASI":
-        batch_len = TASI_BATCH_SIZE
-    else:
-        batch_len = US_BATCH_SIZE
-
+    batch_len = CRYPTO_BATCH_SIZE if market == "CRYPTO" else (TASI_BATCH_SIZE if market == "TASI" else US_BATCH_SIZE)
     start = get_cursor(market)
     end = min(start + batch_len, len(symbols))
     batch = symbols[start:end]
@@ -2032,24 +1772,17 @@ async def process_market(session, market, symbols):
         end = min(batch_len, len(symbols))
         batch = symbols[start:end]
 
-    reports = []
-    candidates = []
-    radar_rows = []
+    reports, candidates, radar_rows = [], [], []
 
     if market in ("US", "CRYPTO"):
         sym_list = [x["symbol"] for x in batch]
-        batch_bars = await td_fetch_multi_tf_batch(
-            session,
-            sym_list,
-            include_prepost=(market == "US")
-        )
+        batch_bars = await td_fetch_multi_tf_batch(session, sym_list, include_prepost=(market == "US"))
         for item in batch:
             tfs_for_sym = batch_bars.get(item["symbol"], {})
             sample_bars = next(iter(tfs_for_sym.values()), [])
             last_p = sample_bars[-1]["close"] if sample_bars else 0.0
             last_v = sample_bars[-1]["volume"] if sample_bars else 0.0
             stealth = await stealth_global_probe(session, market, item["symbol"], last_p, last_v)
-
             msgs, best, r_entry = evaluate_bars_dict(market, item, tfs_for_sym, stealth_data=stealth)
             reports.extend(msgs)
             if best:
@@ -2058,7 +1791,6 @@ async def process_market(session, market, symbols):
                 radar_rows.append(r_entry)
     else:
         semaphore = asyncio.Semaphore(TASI_WORKERS)
-
         async def scan_tasi_item(item):
             async with semaphore:
                 tfs_dict = await sa_bars_all_tf(session, item["symbol"])
@@ -2084,33 +1816,28 @@ async def process_market(session, market, symbols):
 
     if not reports and SEND_TOP_ON_EMPTY and candidates:
         f_item, f_tf, f_res, f_ev, f_hits = candidates[0]
-        f_events = list(f_ev) if f_ev else ["متابعة الدفعة الحالية"]
-        reports.append((f_item, f_tf, f_res, f_events, f_hits))
+        reports.append((f_item, f_tf, f_res, list(f_ev) if f_ev else ["متابعة الدفعة الحالية"], f_hits))
 
     set_cursor(market, 0 if end >= len(symbols) else end)
 
     sent = 0
-    if radar_rows:
-        if await send_radar_msg(session, market, radar_rows):
-            sent += 1
-
-    top_reports = reports[:2]
+    if radar_rows and await send_radar_msg(session, market, radar_rows):
+        sent += 1
     send_results = await asyncio.gather(
-        *(send_dashboard_msg(session, market, it, tf, res, ev, h) for it, tf, res, ev, h in top_reports),
+        *(send_dashboard_msg(session, market, it, tf, res, ev, h) for it, tf, res, ev, h in reports[:1]),
         return_exceptions=True
     )
     sent += sum(1 for x in send_results if x is True)
-
     log.info("%s scanned %s/%s | reports=%s | sent=%s", market, end, len(symbols), len(reports), sent)
 
 # =========================================================
-# MAIN LOOP (24/7 ECO ALTERNATING MODE)
+# MAIN LOOP (FAST FIRST US + USDT ECO 24H)
 # =========================================================
 
 async def main():
     db()
     await asyncio.to_thread(ensure_fonts)
-    connector = aiohttp.TCPConnector(limit=60, ttl_dns_cache=600)
+    connector = aiohttp.TCPConnector(limit=40, ttl_dns_cache=600)
     timeout = aiohttp.ClientTimeout(total=25)
 
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
@@ -2118,23 +1845,24 @@ async def main():
         await register_webhooks(session)
 
         universes = {
-            "US": load_universe("US"),
+            "US": load_universe("US") or DEFAULT_US_SEED,
             "TASI": load_universe("TASI"),
-            "CRYPTO": load_universe("CRYPTO")
+            "CRYPTO": load_universe("CRYPTO") or DEFAULT_CRYPTO_USDT_SEED
         }
         UNIVERSES_REF.update(universes)
-        last_refresh = 0
-        turn = 0  # 0 = أمريكي، 1 = عملات رقمية (بالتناوب ليعمل 24 ساعة بدون توقف)
+        last_refresh = time.time() if (load_universe("US") and load_universe("CRYPTO")) else 0
+        turn = 0
+        first_boot = True
 
         try:
             while True:
                 t0 = time.monotonic()
                 try:
-                    if last_refresh == 0 or (time.time() - last_refresh >= 7 * 86400):
+                    if last_refresh == 0 or (time.time() - last_refresh >= 30 * 86400):
                         us, sa, crypto = await asyncio.gather(
-                            get_us_symbols(session, force_refresh=(last_refresh == 0 and not universes["US"])),
-                            get_sa_symbols(session, force_refresh=(last_refresh == 0 and not universes["TASI"])),
-                            get_crypto_symbols(session, force_refresh=(last_refresh == 0 and not universes["CRYPTO"]))
+                            get_us_symbols(session, force_refresh=False),
+                            get_sa_symbols(session, force_refresh=False),
+                            get_crypto_symbols(session, force_refresh=False)
                         )
                         if us:
                             universes["US"] = us
@@ -2142,25 +1870,25 @@ async def main():
                             universes["TASI"] = sa
                         if crypto:
                             universes["CRYPTO"] = crypto
-
                         UNIVERSES_REF.update(universes)
                         last_refresh = time.time()
 
-                    # السوق السعودي يعمل دائماً بشكل مستقل على مفتاح سهمك
                     tasks = [process_market(session, "TASI", universes["TASI"])]
-
-                    # الأمريكي والعملات بالتناوب (نقطة واحدة فقط من Twelve Data كل دورة)
-                    if turn % 2 == 0:
+                    if first_boot:
+                        # إرسال أول فحص للأسهم الأمريكية فوراً عند التشغيل
                         tasks.append(process_market(session, "US", universes["US"]))
-                    else:
+                        first_boot = False
+                    elif turn % 2 == 0:
                         tasks.append(process_market(session, "CRYPTO", universes["CRYPTO"]))
+                    else:
+                        tasks.append(process_market(session, "US", universes["US"]))
                     turn += 1
 
                     await asyncio.gather(*tasks, return_exceptions=True)
 
                     elapsed = time.monotonic() - t0
-                    sleep_for = max(10, SCAN_SECONDS - int(elapsed))
-                    log.info("ECO 24H Cycle done in %.1fs | Next scan in %ss", elapsed, sleep_for)
+                    sleep_for = max(15, SCAN_SECONDS - int(elapsed))
+                    log.info("ULTRA ECO 24H Cycle done in %.1fs | Next scan in %ss", elapsed, sleep_for)
                     await asyncio.sleep(sleep_for)
 
                 except asyncio.CancelledError:
