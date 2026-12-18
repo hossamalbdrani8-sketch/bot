@@ -25,11 +25,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.11 - FULL MERGED + GAINERS/LOSERS + NEWS
+# AI PRO MAX V18.12 - ULTRA LOW API (24H WINDOW FROM 03:00)
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.11"
+VERSION = "V18.12"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -39,14 +39,15 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
-SPLITS_TTL = 7 * 86400
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
+SPLITS_TTL = 30 * 86400
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "900"))      # 15 دقيقة افتراضياً
 TASI_BATCH_SIZE = 2
-MOVERS_TTL = 300
+TD_CACHE_TTL = 3600                                       # ساعة للكاش
+MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "6"))
+DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "700"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
-SAHMK_UNIVERSE_TTL = 14 * 86400
-TD_CACHE_TTL = 600
+SAHMK_UNIVERSE_TTL = 30 * 86400
 
 WEB_HOST = "0.0.0.0"
 WEB_PORT = int(os.getenv("PORT", "8080"))
@@ -92,7 +93,39 @@ log = logging.getLogger("AIPROMAX")
 UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
-MOVERS_CACHE = {}
+TD_CALL_TIMESTAMPS = []
+
+def _window_0300_key(now_ts=None):
+    # نافذة 24 ساعة تبدأ من 03:00 صباحاً وتنتهي 03:00 صباحاً اليوم التالي (توقيت الرياض +3)
+    dt = datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
+    shifted = dt - timedelta(hours=3)
+    return shifted.strftime("%Y-%m-%d")
+
+def _can_call_td():
+    now_ts = time.time()
+    # تنظيف سجل آخر 60 ثانية
+    global TD_CALL_TIMESTAMPS
+    TD_CALL_TIMESTAMPS = [t for t in TD_CALL_TIMESTAMPS if now_ts - t < 60.0]
+    if len(TD_CALL_TIMESTAMPS) >= MAX_TD_CALLS_PER_MIN:
+        return False
+    con = db()
+    w_key = _window_0300_key(now_ts)
+    row = con.execute("SELECT calls FROM td_quota WHERE window_key=?", (w_key,)).fetchone()
+    con.close()
+    used = int(row[0]) if row else 0
+    return used < DAILY_TD_SOFT_CAP
+
+def _record_td_call():
+    now_ts = time.time()
+    TD_CALL_TIMESTAMPS.append(now_ts)
+    w_key = _window_0300_key(now_ts)
+    con = db()
+    con.execute("""
+        INSERT INTO td_quota VALUES(?, 1)
+        ON CONFLICT(window_key) DO UPDATE SET calls = calls + 1
+    """, (w_key,))
+    con.commit()
+    con.close()
 
 def bot_details(market):
     if market == "US":
@@ -174,6 +207,11 @@ def db():
     con.execute("""
         CREATE TABLE IF NOT EXISTS us_splits (
             symbol TEXT PRIMARY KEY, ratio_ar TEXT, split_date TEXT, updated REAL
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS td_quota (
+            window_key TEXT PRIMARY KEY, calls INTEGER DEFAULT 0
         )
     """)
     con.commit()
@@ -627,10 +665,14 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, US SPLITS & MOVERS ORDER
+# HTTP, TELEGRAM, US SPLITS & ZERO-COST MOVERS ORDER
 # =========================================================
 
-async def get_json(session, url, headers=None, params=None):
+async def get_json(session, url, headers=None, params=None, count_td=False):
+    if count_td:
+        if not _can_call_td():
+            return None
+        _record_td_call()
     try:
         async with session.get(url, headers=headers, params=params, timeout=aiohttp.ClientTimeout(total=15)) as resp:
             if resp.status != 200:
@@ -644,9 +686,9 @@ async def fetch_us_reverse_split(session, symbol):
     cached = get_cached_us_split(sym)
     if cached is not None:
         return cached
-    if not TWELVEDATA_API_KEY:
+    if not TWELVEDATA_API_KEY or not _can_call_td():
         return None
-    data = await get_json(session, f"{TWELVE_API}/splits", params={"symbol": sym, "apikey": TWELVEDATA_API_KEY})
+    data = await get_json(session, f"{TWELVE_API}/splits", params={"symbol": sym, "apikey": TWELVEDATA_API_KEY}, count_td=True)
     rows = data.get("splits") if isinstance(data, dict) else (data if isinstance(data, list) else [])
     found = None
     for r in rows or []:
@@ -663,63 +705,24 @@ async def fetch_us_reverse_split(session, symbol):
     save_us_split(sym, found or {})
     return found
 
-async def fetch_market_movers_order(session, market, universe):
+def order_movers_from_cache(market, universe):
     if not universe:
         return []
-    now_ts = time.time()
-    cached = MOVERS_CACHE.get(market)
-    if cached and (now_ts - cached["ts"]) < MOVERS_TTL and cached["ordered"]:
-        return cached["ordered"]
-
     pct_map = {}
-    if market in ("US", "CRYPTO") and TWELVEDATA_API_KEY:
-        sample = [x["symbol"] for x in universe[:40]]
-        for i in range(0, len(sample), 8):
-            chunk = sample[i : i + 8]
-            data = await get_json(
-                session,
-                f"{TWELVE_API}/quote",
-                params={"symbol": ",".join(chunk), "apikey": TWELVEDATA_API_KEY},
-            )
-            if isinstance(data, dict):
-                entries = {chunk[0]: data} if "percent_change" in data else data
-                for sym, q in entries.items():
-                    if isinstance(q, dict):
-                        try:
-                            pct_map[str(sym).upper()] = float(q.get("percent_change") or 0.0)
-                        except Exception:
-                            pass
-            await asyncio.sleep(1.2)
-    elif market == "TASI" and SAHMK_API_KEY:
-        for it in universe[:40]:
-            clean_sym = str(it["symbol"]).replace(".SR", "").strip()
-            qdata = await get_json(
-                session,
-                f"{SAHMK_API}/companies/{clean_sym}/",
-                headers={"X-API-Key": SAHMK_API_KEY},
-            )
-            if isinstance(qdata, dict):
-                q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
-                chg = q.get("change_percent") or q.get("pct_change") or q.get("percent_change")
-                if chg is not None:
-                    try:
-                        pct_map[str(it["symbol"])] = float(chg)
-                    except Exception:
-                        pass
-
+    for k, entry in TD_BARS_CACHE.items():
+        if not k.startswith(f"{market}:"):
+            continue
+        sym = k.split(":", 1)[1]
+        bars = (entry.get("tfs") or {}).get("5m") or []
+        if len(bars) >= 2 and bars[-2]["close"]:
+            pct_map[sym] = ((bars[-1]["close"] / bars[-2]["close"]) - 1.0) * 100.0
     if not pct_map:
         return universe
-
-    ordered = sorted(
+    return sorted(
         universe,
-        key=lambda item: pct_map.get(
-            str(item["symbol"]).upper(),
-            pct_map.get(str(item["symbol"]), -999999.0),
-        ),
+        key=lambda item: pct_map.get(str(item["symbol"]).upper(), -999999.0),
         reverse=True,
     )
-    MOVERS_CACHE[market] = {"ts": now_ts, "ordered": ordered}
-    return ordered
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
@@ -806,7 +809,7 @@ async def get_us_symbols(session):
         return cached
     if not TWELVEDATA_API_KEY:
         return cached
-    data = await get_json(session, f"{TWELVE_API}/stocks", params={"country": "United States", "apikey": TWELVEDATA_API_KEY, "format": "JSON"})
+    data = await get_json(session, f"{TWELVE_API}/stocks", params={"country": "United States", "apikey": TWELVEDATA_API_KEY, "format": "JSON"}, count_td=True)
     rows = data if isinstance(data, list) else (data.get("data", []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
@@ -849,7 +852,7 @@ async def get_crypto_symbols(session):
         return cached
     if not TWELVEDATA_API_KEY:
         return cached
-    data = await get_json(session, f"{TWELVE_API}/cryptocurrencies", params={"apikey": TWELVEDATA_API_KEY, "format": "JSON"})
+    data = await get_json(session, f"{TWELVE_API}/cryptocurrencies", params={"apikey": TWELVEDATA_API_KEY, "format": "JSON"}, count_td=True)
     rows = data if isinstance(data, list) else (data.get("data", []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
@@ -913,14 +916,15 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
             out[sym] = c["tfs"]
         else:
             missing.append(sym)
-    if not missing or not TWELVEDATA_API_KEY:
+    if not missing or not TWELVEDATA_API_KEY or not _can_call_td():
         return out
 
     joined = ",".join(missing)
     data = await get_json(
         session,
         f"{TWELVE_API}/time_series",
-        params={"symbol": joined, "interval": "5min", "outputsize": 30, "apikey": TWELVEDATA_API_KEY},
+        params={"symbol": joined, "interval": "15min", "outputsize": 30, "apikey": TWELVEDATA_API_KEY},
+        count_td=True,
     )
     raw_map = (
         {missing[0]: data}
@@ -1122,7 +1126,7 @@ async def process_market(session, market, symbols):
 async def main():
     db()
     await asyncio.to_thread(ensure_fonts)
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=40), timeout=aiohttp.ClientTimeout(total=25)) as session:
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30), timeout=aiohttp.ClientTimeout(total=25)) as session:
         runner = await start_webhook_server(session)
         universes = {"US": load_universe("US"), "TASI": load_universe("TASI"), "CRYPTO": load_universe("CRYPTO")}
         UNIVERSES_REF.update(universes)
@@ -1138,7 +1142,7 @@ async def main():
 
                 for m_key in ("US", "CRYPTO", "TASI"):
                     if universes[m_key]:
-                        universes[m_key] = await fetch_market_movers_order(session, m_key, universes[m_key])
+                        universes[m_key] = order_movers_from_cache(m_key, universes[m_key])
                 UNIVERSES_REF.update(universes)
 
                 await asyncio.gather(
@@ -1147,7 +1151,7 @@ async def main():
                     process_market(session, "TASI", universes["TASI"]),
                     return_exceptions=True,
                 )
-                await asyncio.sleep(max(20, SCAN_SECONDS - int(time.monotonic() - t0)))
+                await asyncio.sleep(max(60, SCAN_SECONDS - int(time.monotonic() - t0)))
         finally:
             await runner.cleanup()
 
