@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.5 - UNRESTRICTED SEND + ULTRA ECO TD + SAHMK
+# AI PRO MAX V18.6 - FORCE US & TASI SEND + ULTRA ECO API
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.5"
+VERSION = "V18.6"
 
 CHAT_ID = os.getenv("CHAT_ID", "")
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "")
@@ -61,8 +61,8 @@ TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
 
 TASI_WORKERS = int(os.getenv("TASI_WORKERS", "2"))
 TD_RPM_LIMIT = int(os.getenv("TD_RPM_LIMIT", "2"))
-TD_OUTPUTSIZE = int(os.getenv("TD_OUTPUTSIZE", "35"))
-TD_CACHE_TTL = int(os.getenv("TD_CACHE_TTL", "900"))
+TD_OUTPUTSIZE = int(os.getenv("TD_OUTPUTSIZE", "30"))
+TD_CACHE_TTL = int(os.getenv("TD_CACHE_TTL", "1200"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SEND_TOP_ON_EMPTY = True
@@ -887,14 +887,17 @@ def create_arabic_radar(market, rows_data):
 # =========================================================
 
 DEFAULT_HEADERS = {
-    "User-Agent": "AI-PRO-MAX/18.5",
+    "User-Agent": "AI-PRO-MAX/18.6",
     "Accept": "application/json,text/plain,*/*"
 }
+
+SAHMK_COOLDOWN_UNTIL = 0.0
+TD_DAILY_COOLDOWN_UNTIL = 0.0
 
 def sahmk_in_cooldown():
     return time.time() < SAHMK_COOLDOWN_UNTIL
 
-def set_sahmk_cooldown(seconds=900):
+def set_sahmk_cooldown(seconds=600):
     global SAHMK_COOLDOWN_UNTIL
     SAHMK_COOLDOWN_UNTIL = max(SAHMK_COOLDOWN_UNTIL, time.time() + max(60, seconds))
 
@@ -927,7 +930,7 @@ async def get_json(session, url, headers=None, params=None, retries=2, use_td_li
                 if response.status == 429:
                     body_txt = await response.text()
                     if is_sahmk:
-                        set_sahmk_cooldown(900)
+                        set_sahmk_cooldown(600)
                         return None
                     if use_td_limiter and ("daily" in body_txt.lower() or "day" in body_txt.lower()):
                         set_td_daily_cooldown()
@@ -1048,6 +1051,7 @@ def _html_escape(s):
 
 async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbol_text=""):
     if not token or not chat:
+        log.warning("TG_SKIP missing token/chat")
         return False
     url = f"{TELEGRAM_API}/bot{token}/sendPhoto"
     form = aiohttp.FormData()
@@ -1060,8 +1064,12 @@ async def telegram_photo_with_copyable_symbol(session, token, chat, photo, symbo
     try:
         async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as response:
             data = await response.json(content_type=None)
-            return response.status == 200 and bool(data.get("ok"))
-    except Exception:
+            ok = response.status == 200 and bool(data.get("ok"))
+            if not ok:
+                log.warning("TG_FAIL status=%s desc=%s", response.status, data.get("description"))
+            return ok
+    except Exception as e:
+        log.warning("TG_ERR %s", e)
         return False
 
 def bot_details(market):
@@ -1082,7 +1090,7 @@ def get_reverse_split_alert(market, symbol, item_meta=None):
     return None
 
 # =========================================================
-# UNIVERSES (API ONLY - ZERO MANUAL SEEDS)
+# UNIVERSES (API ONLY)
 # =========================================================
 
 def order_z_to_a_random(items):
@@ -1224,7 +1232,7 @@ async def get_crypto_symbols(session, force_refresh=False):
     return cached
 
 # =========================================================
-# ECO BARS FETCHING (TD ONLY FOR US/CRYPTO + SAHMK FOR TASI)
+# ECO BARS FETCHING (3m, 5m, 15m, 1h, 4h)
 # =========================================================
 
 def aggregate_bars(bars, factor):
@@ -1276,9 +1284,9 @@ def _build_multi_tf_from_bars(bars_base):
     return {
         "3m": ensure_min_bars(bars_base, 30),
         "5m": ensure_min_bars(bars_base, 30),
-        "15m": ensure_min_bars(bars_base, 30),
-        "1h": ensure_min_bars(aggregate_bars(bars_base, 4) or bars_base, 30),
-        "4h": ensure_min_bars(aggregate_bars(bars_base, 16) or bars_base, 30),
+        "15m": ensure_min_bars(aggregate_bars(bars_base, 3) or bars_base, 30),
+        "1h": ensure_min_bars(aggregate_bars(bars_base, 12) or bars_base, 30),
+        "4h": ensure_min_bars(aggregate_bars(bars_base, 48) or bars_base, 30),
     }
 
 async def td_fetch_multi_tf_batch(session, market, symbols_list, include_prepost=False):
@@ -1304,7 +1312,7 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list, include_prepost
 
     params = {
         "symbol": joined,
-        "interval": "15min",
+        "interval": "5min",
         "outputsize": TD_OUTPUTSIZE,
         "apikey": TWELVE_KEY
     }
@@ -1325,30 +1333,48 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list, include_prepost
 
     for sym in missing:
         entry = raw_map.get(sym)
-        bars_15 = _parse_td_values(entry.get("values")) if isinstance(entry, dict) else []
-        if not bars_15:
+        bars_5 = _parse_td_values(entry.get("values")) if isinstance(entry, dict) else []
+        if not bars_5:
             continue
-        tfs_dict = _build_multi_tf_from_bars(bars_15)
+        tfs_dict = _build_multi_tf_from_bars(bars_5)
         out[sym] = tfs_dict
         TD_BARS_CACHE[f"{market}:{sym}"] = {"ts": now_ts, "tfs": tfs_dict}
 
     return out
+
+def _extract_sahmk_quote(qdata):
+    if not isinstance(qdata, dict):
+        return None
+    q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
+    if isinstance(q.get("quote"), dict):
+        q = q["quote"]
+    last_p = (
+        q.get("price") or q.get("close") or q.get("last_price")
+        or q.get("current_price") or q.get("last")
+    )
+    if last_p is None:
+        return None
+    try:
+        p = float(last_p)
+        if p <= 0:
+            return None
+        o = float(q.get("open") or q.get("open_price") or p)
+        h = float(q.get("high") or q.get("high_price") or p)
+        l = float(q.get("low") or q.get("low_price") or p)
+        v = float(q.get("volume") or q.get("traded_volume") or q.get("total_volume") or 0)
+        return o, h, l, p, v
+    except Exception:
+        return None
 
 async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
     if SAHMK_KEY:
         headers = {"X-API-Key": SAHMK_KEY}
         qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers=headers, is_sahmk=True)
-        if isinstance(qdata, dict):
-            q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
-            last_p = q.get("price") or q.get("close") or q.get("last_price") or q.get("current_price")
-            if last_p:
-                p = float(last_p)
-                o = float(q.get("open") or q.get("open_price") or p)
-                h = float(q.get("high") or q.get("high_price") or p)
-                l = float(q.get("low") or q.get("low_price") or p)
-                v = float(q.get("volume") or q.get("traded_volume") or 0)
-                store_live_tick("TASI", clean_sym, o, h, l, p, v)
+        parsed = _extract_sahmk_quote(qdata)
+        if parsed:
+            o, h, l, p, v = parsed
+            store_live_tick("TASI", clean_sym, o, h, l, p, v)
 
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if ticks:
@@ -1670,6 +1696,7 @@ def evaluate_bars_dict(market, item, tf_bars_dict):
 
 async def process_market(session, market, symbols, force_send=True):
     if not symbols:
+        log.warning("%s_EMPTY_UNIVERSE", market)
         return
 
     batch_len = CRYPTO_BATCH_SIZE if market == "CRYPTO" else (TASI_BATCH_SIZE if market == "TASI" else US_BATCH_SIZE)
