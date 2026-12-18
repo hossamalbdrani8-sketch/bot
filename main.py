@@ -25,11 +25,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.10 - US SPLITS ONLY + CLEAN CRYPTO/TASI
+# AI PRO MAX V18.11 - FULL MERGED + GAINERS/LOSERS + NEWS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.10"
+VERSION = "V18.11"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -42,6 +42,7 @@ US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 7 * 86400
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 TASI_BATCH_SIZE = 2
+MOVERS_TTL = 300
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SAHMK_UNIVERSE_TTL = 14 * 86400
@@ -91,6 +92,7 @@ log = logging.getLogger("AIPROMAX")
 UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
+MOVERS_CACHE = {}
 
 def bot_details(market):
     if market == "US":
@@ -423,6 +425,24 @@ def fmt_exact_integer(value):
 def money_ar(value, market):
     return f"{fmt_num(value)} {currency_ar(market)}"
 
+def build_positive_news_banner(result):
+    chg = float(result.get("change") or 0.0)
+    htf_ok = bool(result.get("htf_confirmed"))
+    acc = bool(result.get("accumulation"))
+    brk = bool(result.get("breakout_detected"))
+    parts = []
+    if chg > 0:
+        parts.append(f"ارتفاع {chg:+.2f}%")
+    if brk:
+        parts.append(result.get("breakout_label_ar") or "اختراق إيجابي")
+    elif acc:
+        parts.append("سيولة وتجميع")
+    if htf_ok:
+        parts.append("تأكيد فريم أكبر")
+    if len(parts) >= 2 or (chg >= 2.0 and (htf_ok or acc)):
+        return "خبر إيجابي: " + " | ".join(parts[:3])
+    return None
+
 # =========================================================
 # DASHBOARD & RADAR (US SPLITS ONLY)
 # =========================================================
@@ -481,7 +501,9 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw.ellipse((cx - 22, 543, cx + 22, 587), fill=d_col, outline="#FFFFFF", width=2)
 
     active_alerts = []
-    # Reverse split banner ONLY for US market when a real split record exists
+    pos_news = build_positive_news_banner(result)
+    if pos_news:
+        active_alerts.append(pos_news)
     if market == "US" and result.get("reverse_split"):
         sp = result["reverse_split"]
         active_alerts.append(f"تقسيم عكسي: {sp.get('ratio', '')} | {sp.get('date', '')}")
@@ -493,9 +515,10 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         active_alerts.append("تحقق هدف " + "، ".join(f"{n}" for n, _ in hits))
 
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])} {currency_ar(market)}"
-    banner_bg = red_soft if (market == "US" and result.get("reverse_split")) else (green_soft if (result.get("breakout_detected") or hits) else navy_card)
-    banner_outline = red_border if (market == "US" and result.get("reverse_split")) else (green_border if (result.get("breakout_detected") or hits) else navy_border)
-    banner_color = red if (market == "US" and result.get("reverse_split")) else (green if (result.get("breakout_detected") or hits) else gold)
+    has_split = market == "US" and bool(result.get("reverse_split"))
+    banner_bg = red_soft if has_split else (green_soft if (pos_news or result.get("breakout_detected") or hits) else navy_card)
+    banner_outline = red_border if has_split else (green_border if (pos_news or result.get("breakout_detected") or hits) else navy_border)
+    banner_color = red if has_split else (green if (pos_news or result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
     draw_smart(draw, (WIDTH // 2, 662), alert_banner, 44, banner_color, anchor="mm", use_rtl=True)
 
@@ -585,7 +608,6 @@ def create_arabic_radar(market, rows_data):
         draw_smart(draw, (1530, row_y - 24), str(item["symbol"]), 38, "#FFFFFF", anchor="rm", use_rtl=False)
         draw_smart(draw, (1530, row_y + 24), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
 
-        # Split badge strictly for US market only
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
             draw_smart(draw, (1320, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
@@ -605,7 +627,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM & US SPLITS
+# HTTP, TELEGRAM, US SPLITS & MOVERS ORDER
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None):
@@ -628,7 +650,6 @@ async def fetch_us_reverse_split(session, symbol):
     rows = data.get("splits") if isinstance(data, dict) else (data if isinstance(data, list) else [])
     found = None
     for r in rows or []:
-        desc = str(r.get("description") or "")
         ratio_raw = str(r.get("ratio") or "")
         sdate = str(r.get("date") or r.get("ex_date") or "")
         try:
@@ -641,6 +662,64 @@ async def fetch_us_reverse_split(session, symbol):
             break
     save_us_split(sym, found or {})
     return found
+
+async def fetch_market_movers_order(session, market, universe):
+    if not universe:
+        return []
+    now_ts = time.time()
+    cached = MOVERS_CACHE.get(market)
+    if cached and (now_ts - cached["ts"]) < MOVERS_TTL and cached["ordered"]:
+        return cached["ordered"]
+
+    pct_map = {}
+    if market in ("US", "CRYPTO") and TWELVEDATA_API_KEY:
+        sample = [x["symbol"] for x in universe[:40]]
+        for i in range(0, len(sample), 8):
+            chunk = sample[i : i + 8]
+            data = await get_json(
+                session,
+                f"{TWELVE_API}/quote",
+                params={"symbol": ",".join(chunk), "apikey": TWELVEDATA_API_KEY},
+            )
+            if isinstance(data, dict):
+                entries = {chunk[0]: data} if "percent_change" in data else data
+                for sym, q in entries.items():
+                    if isinstance(q, dict):
+                        try:
+                            pct_map[str(sym).upper()] = float(q.get("percent_change") or 0.0)
+                        except Exception:
+                            pass
+            await asyncio.sleep(1.2)
+    elif market == "TASI" and SAHMK_API_KEY:
+        for it in universe[:40]:
+            clean_sym = str(it["symbol"]).replace(".SR", "").strip()
+            qdata = await get_json(
+                session,
+                f"{SAHMK_API}/companies/{clean_sym}/",
+                headers={"X-API-Key": SAHMK_API_KEY},
+            )
+            if isinstance(qdata, dict):
+                q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
+                chg = q.get("change_percent") or q.get("pct_change") or q.get("percent_change")
+                if chg is not None:
+                    try:
+                        pct_map[str(it["symbol"])] = float(chg)
+                    except Exception:
+                        pass
+
+    if not pct_map:
+        return universe
+
+    ordered = sorted(
+        universe,
+        key=lambda item: pct_map.get(
+            str(item["symbol"]).upper(),
+            pct_map.get(str(item["symbol"]), -999999.0),
+        ),
+        reverse=True,
+    )
+    MOVERS_CACHE[market] = {"ts": now_ts, "ordered": ordered}
+    return ordered
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
@@ -1056,6 +1135,12 @@ async def main():
                     if u_sa: universes["TASI"] = u_sa
                     if u_cr: universes["CRYPTO"] = u_cr
                     UNIVERSES_REF.update(universes)
+
+                for m_key in ("US", "CRYPTO", "TASI"):
+                    if universes[m_key]:
+                        universes[m_key] = await fetch_market_movers_order(session, m_key, universes[m_key])
+                UNIVERSES_REF.update(universes)
+
                 await asyncio.gather(
                     process_market(session, "US", universes["US"]),
                     process_market(session, "CRYPTO", universes["CRYPTO"]),
