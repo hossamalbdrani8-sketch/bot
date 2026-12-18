@@ -25,11 +25,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.9 - EXACT DASHBOARD + 6 KEYS ONLY
+# AI PRO MAX V18.10 - US SPLITS ONLY + CLEAN CRYPTO/TASI
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.9"
+VERSION = "V18.10"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -39,9 +39,8 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
+SPLITS_TTL = 7 * 86400
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
-US_BATCH_SIZE = 1
-CRYPTO_BATCH_SIZE = 1
 TASI_BATCH_SIZE = 2
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
@@ -91,6 +90,7 @@ log = logging.getLogger("AIPROMAX")
 
 UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
+SPLITS_MEM_CACHE = {}
 
 def bot_details(market):
     if market == "US":
@@ -130,15 +130,12 @@ def get_tasi_session_label():
         return "مزاد الإغلاق"
     return "متابعة 5/24"
 
-def get_crypto_session_label():
-    return "رصد 24/24"
-
 def market_label(market):
     if market == "US":
         return f"السوق الأمريكي - {get_us_session_label()}"
     if market == "TASI":
         return f"السوق السعودي - {get_tasi_session_label()}"
-    return f"العملات الرقمية - {get_crypto_session_label()}"
+    return "العملات الرقمية - رصد 24/24"
 
 # =========================================================
 # DATABASE
@@ -170,6 +167,11 @@ def db():
         CREATE TABLE IF NOT EXISTS live_ticks (
             market TEXT, symbol TEXT, ts REAL, open REAL, high REAL, low REAL, close REAL, volume REAL,
             PRIMARY KEY (market, symbol, ts)
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS us_splits (
+            symbol TEXT PRIMARY KEY, ratio_ar TEXT, split_date TEXT, updated REAL
         )
     """)
     con.commit()
@@ -250,6 +252,34 @@ def get_targets(market, symbol, tf):
     ).fetchall()
     con.close()
     return rows
+
+def get_cached_us_split(symbol):
+    sym = symbol.upper()
+    if sym in SPLITS_MEM_CACHE:
+        entry, ts = SPLITS_MEM_CACHE[sym]
+        if (time.time() - ts) < SPLITS_TTL:
+            return entry
+    con = db()
+    row = con.execute("SELECT ratio_ar, split_date, updated FROM us_splits WHERE symbol=?", (sym,)).fetchone()
+    con.close()
+    if row and (time.time() - float(row[2] or 0)) < SPLITS_TTL:
+        entry = {"ratio": row[0], "date": row[1]} if row[0] else None
+        SPLITS_MEM_CACHE[sym] = (entry, time.time())
+        return entry
+    return None
+
+def save_us_split(symbol, entry):
+    sym = symbol.upper()
+    ratio = (entry or {}).get("ratio", "")
+    sdate = (entry or {}).get("date", "")
+    SPLITS_MEM_CACHE[sym] = (entry if ratio else None, time.time())
+    con = db()
+    con.execute("""
+        INSERT INTO us_splits VALUES(?,?,?,?)
+        ON CONFLICT(symbol) DO UPDATE SET ratio_ar=excluded.ratio_ar, split_date=excluded.split_date, updated=excluded.updated
+    """, (sym, ratio, sdate, time.time()))
+    con.commit()
+    con.close()
 
 # =========================================================
 # FONTS & DRAWING
@@ -394,7 +424,7 @@ def money_ar(value, market):
     return f"{fmt_num(value)} {currency_ar(market)}"
 
 # =========================================================
-# DASHBOARD (EXACT FULL LAYOUT LIKE PUMP/USDT)
+# DASHBOARD & RADAR (US SPLITS ONLY)
 # =========================================================
 
 def create_arabic_dashboard(market, item, tf, result, hits):
@@ -425,12 +455,10 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
 
-    # Header
     panel_box(50, 30, WIDTH - 50, 185, fill=navy_header, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 108), "رادار الذكاء الاصطناعي المتقدم", 64, white, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 108), f"{market_label(market)}  |  فريم {tf_ar}", 42, accent_main, anchor="lm", use_rtl=True)
 
-    # Top Card
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 295), symbol, 74, white, anchor="rm", use_rtl=False)
     draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=accent_bg, outline=accent_border, width=3)
@@ -453,7 +481,8 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw.ellipse((cx - 22, 543, cx + 22, 587), fill=d_col, outline="#FFFFFF", width=2)
 
     active_alerts = []
-    if result.get("reverse_split"):
+    # Reverse split banner ONLY for US market when a real split record exists
+    if market == "US" and result.get("reverse_split"):
         sp = result["reverse_split"]
         active_alerts.append(f"تقسيم عكسي: {sp.get('ratio', '')} | {sp.get('date', '')}")
     if result.get("accumulation"):
@@ -464,16 +493,15 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         active_alerts.append("تحقق هدف " + "، ".join(f"{n}" for n, _ in hits))
 
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])} {currency_ar(market)}"
-    banner_bg = green_soft if (result.get("breakout_detected") or hits) else navy_card
-    banner_outline = green_border if (result.get("breakout_detected") or hits) else navy_border
-    banner_color = green if (result.get("breakout_detected") or hits) else gold
+    banner_bg = red_soft if (market == "US" and result.get("reverse_split")) else (green_soft if (result.get("breakout_detected") or hits) else navy_card)
+    banner_outline = red_border if (market == "US" and result.get("reverse_split")) else (green_border if (result.get("breakout_detected") or hits) else navy_border)
+    banner_color = red if (market == "US" and result.get("reverse_split")) else (green if (result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
     draw_smart(draw, (WIDTH // 2, 662), alert_banner, 44, banner_color, anchor="mm", use_rtl=True)
 
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
 
-    # Volume & Liquidity Card
     panel_box(50, 835, WIDTH - 50, 1390, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 890), "رصد حجم التداول والسيولة بالأرقام والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
 
@@ -494,7 +522,6 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw_smart(draw, (box_x2 - 24, box_y1 + 42), label, 40, muted, anchor="rm", use_rtl=True)
         draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str), 42, val_color, anchor="mm", use_rtl=True)
 
-    # Entry / Stop / Supply & Demand / EMAs
     panel_box(50, 1410, WIDTH - 50, 2010, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 1463), "تأكيد الدخول ووقف الخسارة ومناطق العرض والطلب", 56, gold, anchor="rm", use_rtl=True)
 
@@ -521,7 +548,6 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     draw.rounded_rectangle((95, 1885, WIDTH - 95, 1975), radius=18, fill=green_soft if htf_confirmed else navy_card, outline=green_border if htf_confirmed else navy_border, width=2)
     draw_smart(draw, (WIDTH // 2, 1930), f"حالة الفريم الأكبر ({htf_name_ar}): {htf_label}", 44, green if htf_confirmed else gold, anchor="mm", use_rtl=True)
 
-    # Targets 1..20
     panel_box(50, 2030, WIDTH - 50, 3200, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 2087), "الأهداف من 1 إلى 20", 62, gold, anchor="rm", use_rtl=True)
     targets = get_targets(market, symbol, tf)
@@ -534,7 +560,6 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         mark = "تم تحقيق هدف" if hit else "هدف"
         draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, green if hit else white, anchor="rm", use_rtl=True)
 
-    # Footer
     draw.line((65, 3225, WIDTH - 65, 3225), fill=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 3280), "تحليل فني آلي بالذكاء الاصطناعي", 46, accent_main, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 3280), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 44, muted, anchor="lm", use_rtl=False)
@@ -559,8 +584,15 @@ def create_arabic_radar(market, rows_data):
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
         draw_smart(draw, (1530, row_y - 24), str(item["symbol"]), 38, "#FFFFFF", anchor="rm", use_rtl=False)
         draw_smart(draw, (1530, row_y + 24), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
+
+        # Split badge strictly for US market only
+        if market == "US" and best_res.get("reverse_split"):
+            sp = best_res["reverse_split"]
+            draw_smart(draw, (1320, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1320, row_y + 22), f"نسبة التقسيم: {sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
+
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
-            cx = 1130 - f_idx * 135
+            cx = 920 - f_idx * 135
             r_obj = tf_map.get(tf_name)
             c_fill = "#18E082" if (r_obj and r_obj["change"] >= 0) else "#FF4D64"
             draw.ellipse((cx - 42, row_y - 42, cx + 42, row_y + 42), fill=c_fill, outline="#CBD5E1", width=3)
@@ -573,7 +605,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP & TELEGRAM
+# HTTP, TELEGRAM & US SPLITS
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None):
@@ -584,6 +616,31 @@ async def get_json(session, url, headers=None, params=None):
             return await resp.json(content_type=None)
     except Exception:
         return None
+
+async def fetch_us_reverse_split(session, symbol):
+    sym = symbol.upper()
+    cached = get_cached_us_split(sym)
+    if cached is not None:
+        return cached
+    if not TWELVEDATA_API_KEY:
+        return None
+    data = await get_json(session, f"{TWELVE_API}/splits", params={"symbol": sym, "apikey": TWELVEDATA_API_KEY})
+    rows = data.get("splits") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    found = None
+    for r in rows or []:
+        desc = str(r.get("description") or "")
+        ratio_raw = str(r.get("ratio") or "")
+        sdate = str(r.get("date") or r.get("ex_date") or "")
+        try:
+            ratio_val = float(ratio_raw)
+        except Exception:
+            ratio_val = 1.0
+        if 0 < ratio_val < 1.0:
+            inv = int(round(1.0 / ratio_val))
+            found = {"ratio": f"{inv} دمج 1", "date": sdate}
+            break
+    save_us_split(sym, found or {})
+    return found
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
@@ -859,7 +916,7 @@ def vwap(bars):
         return None
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
-def analyze(bars, tf="15m", higher_tf_bars=None):
+def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None):
     bars = ensure_min_bars(bars, 30)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
@@ -876,6 +933,8 @@ def analyze(bars, tf="15m", higher_tf_bars=None):
     pad = (cur_atr * 0.30) if cur_atr else (price * 0.005)
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
+    split_info = us_split if market == "US" else None
+    risk_lvl = 3 if (market == "US" and split_info) else (1 if htf_ok else 2)
     return {
         "price": price,
         "previous": prev,
@@ -903,8 +962,8 @@ def analyze(bars, tf="15m", higher_tf_bars=None):
         "entry_high": price,
         "entry_confirmed": price >= prev,
         "stop_loss": price * (1 - STOP_LOSS_PCT / 100),
-        "risk_level": 3 if price < US_MIN_PRICE else (1 if htf_ok else 2),
-        "reverse_split": {"ratio": "تنبيه", "date": "فحص"} if (market_is_us_low := (price < US_MIN_PRICE)) else None,
+        "risk_level": risk_lvl,
+        "reverse_split": split_info,
         "score": min(100, max(20, int(55 + change_pct * 2 + (15 if htf_ok else 0)))),
     }
 
@@ -936,10 +995,11 @@ async def process_market(session, market, symbols):
         batch_bars = await td_fetch_multi_tf_batch(session, market, [x["symbol"] for x in batch])
         for item in batch:
             tfs = batch_bars.get(item["symbol"], {})
+            us_split = await fetch_us_reverse_split(session, item["symbol"]) if market == "US" else None
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], tf, tfs.get(HIGHER_TF_MAP[tf]))
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=us_split)
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
                     tf_res[tf] = res
@@ -956,7 +1016,7 @@ async def process_market(session, market, symbols):
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], tf, tfs.get(HIGHER_TF_MAP[tf]))
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=None)
                     tf_res[tf] = res
                     create_targets(market, item["symbol"], tf, res["price"], res["atr"])
                     cand = (item, tf, res)
