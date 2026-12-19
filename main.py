@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.13 - VERIFIED CRYPTO NEWS + NUMERIC DEALS
+# AI PRO MAX V18.14 - FASTER PRE-03:00 SCAN + CRYPTO VOL/DEALS FIX
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.13"
+VERSION = "V18.14"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -41,11 +41,11 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "900"))
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "300"))      # 5 دقائق لتسريع الفحص
 TASI_BATCH_SIZE = 2
-TD_CACHE_TTL = 3600
-MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "6"))
-DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "700"))
+TD_CACHE_TTL = 1800                                       # 30 دقيقة للكاش
+MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "7"))
+DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "750"))
 CRYPTO_NEWS_TTL = int(os.getenv("CRYPTO_NEWS_TTL", "900"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
@@ -101,6 +101,7 @@ TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
 TD_CALL_TIMESTAMPS = []
 CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
+CRYPTO_VOL_CACHE = {}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -342,14 +343,13 @@ def save_us_split(symbol, entry):
     con.close()
 
 # =========================================================
-# CRYPTO VERIFIED NEWS RADAR (NO FAKE POSITIVE TAGS)
+# CRYPTO VERIFIED NEWS & FALLBACK VOLUME/TRADES
 # =========================================================
 
 async def fetch_crypto_news_feed(session):
     now_ts = time.time()
     if (now_ts - CRYPTO_NEWS_CACHE["ts"]) < CRYPTO_NEWS_TTL and CRYPTO_NEWS_CACHE["items"]:
         return CRYPTO_NEWS_CACHE["items"]
-
     items = []
     for url in CRYPTO_RSS_FEEDS:
         try:
@@ -360,12 +360,10 @@ async def fetch_crypto_news_feed(session):
                 root = ET.fromstring(xml_text)
                 for node in root.findall(".//item")[:25]:
                     title = (node.findtext("title") or "").strip()
-                    pub = (node.findtext("pubDate") or "").strip()
                     if title:
-                        items.append({"title": title, "pub": pub, "low": title.lower()})
+                        items.append({"title": title, "low": title.lower()})
         except Exception:
             continue
-
     if items:
         CRYPTO_NEWS_CACHE["ts"] = now_ts
         CRYPTO_NEWS_CACHE["items"] = items
@@ -388,6 +386,26 @@ async def match_crypto_news(session, symbol):
         if any(k in low for k in MOVE_KEYWORDS):
             return {"kind": "move", "text": f"خبر مؤثر محتمل: {title[:64]}"}
     return None
+
+async def fetch_crypto_fallback_stats(session, symbol):
+    base = str(symbol).split("/")[0].split("-")[0].replace("USDT", "").replace("USD", "").strip().upper()
+    if not base:
+        return 0.0, 0
+    cached = CRYPTO_VOL_CACHE.get(base)
+    if cached and (time.time() - cached["ts"]) < 900:
+        return cached["vol"], cached["trades"]
+    vol, trades = 0.0, 0
+    try:
+        pair = f"{base}USDT"
+        async with session.get(f"https://api.binance.com/api/v3/ticker/24hr?symbol={pair}", timeout=aiohttp.ClientTimeout(total=8)) as resp:
+            if resp.status == 200:
+                d = await resp.json(content_type=None)
+                vol = float(d.get("volume") or 0.0)
+                trades = int(float(d.get("count") or 0))
+    except Exception:
+        pass
+    CRYPTO_VOL_CACHE[base] = {"ts": time.time(), "vol": vol, "trades": trades}
+    return vol, trades
 
 # =========================================================
 # FONTS & DRAWING
@@ -1064,7 +1082,7 @@ def vwap(bars):
         return None
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
-def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, crypto_news=None):
+def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, crypto_news=None, crypto_stats=None):
     bars = ensure_min_bars(bars, 30)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
@@ -1074,9 +1092,18 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
     raw_vol = vols[-1]
     avg_vol = sum(vols[-21:-1]) / 20
+    deals_count = sum(1 for v in vols[-30:] if v > 0)
+
+    if market == "CRYPTO" and crypto_stats:
+        fb_vol, fb_trades = crypto_stats
+        if raw_vol <= 0 and fb_vol > 0:
+            raw_vol = fb_vol
+            avg_vol = fb_vol * 0.85
+        if deals_count == 0 and fb_trades > 0:
+            deals_count = fb_trades
+
     vol_ratio = (raw_vol / avg_vol) if (avg_vol > 0 and raw_vol > 0) else 1.0
     liq_val = price * raw_vol if raw_vol > 0 else 0.0
-    deals_count = sum(1 for v in vols[-30:] if v > 0)
     change_pct = ((price / prev) - 1) * 100 if prev else 0
     support, resistance = min(x["low"] for x in bars[-30:]), max(x["high"] for x in bars[-30:])
     pad = (cur_atr * 0.30) if cur_atr else (price * 0.005)
@@ -1149,10 +1176,14 @@ async def process_market(session, market, symbols):
             tfs = batch_bars.get(item["symbol"], {})
             us_split = await fetch_us_reverse_split(session, item["symbol"]) if market == "US" else None
             crypto_news = await match_crypto_news(session, item["symbol"]) if market == "CRYPTO" else None
+            crypto_stats = await fetch_crypto_fallback_stats(session, item["symbol"]) if market == "CRYPTO" else None
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=us_split, crypto_news=crypto_news)
+                    res = analyze(
+                        tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]),
+                        us_split=us_split, crypto_news=crypto_news, crypto_stats=crypto_stats,
+                    )
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
                     tf_res[tf] = res
@@ -1169,7 +1200,7 @@ async def process_market(session, market, symbols):
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=None, crypto_news=None)
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]))
                     tf_res[tf] = res
                     create_targets(market, item["symbol"], tf, res["price"], res["atr"])
                     cand = (item, tf, res)
