@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.14 - FASTER PRE-03:00 SCAN + CRYPTO VOL/DEALS FIX
+# AI PRO MAX V18.15 - 3M CYCLE + TOP GAINERS/LOSERS (3 MARKETS)
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.14"
+VERSION = "V18.15"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -41,9 +41,9 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "300"))      # 5 دقائق لتسريع الفحص
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))      # 3 دقائق
 TASI_BATCH_SIZE = 2
-TD_CACHE_TTL = 1800                                       # 30 دقيقة للكاش
+TD_CACHE_TTL = 1800                                       # 30 دقيقة لحماية API
 MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "7"))
 DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "750"))
 CRYPTO_NEWS_TTL = int(os.getenv("CRYPTO_NEWS_TTL", "900"))
@@ -304,6 +304,22 @@ def get_live_ticks_bars(market, symbol):
     """, (market, symbol)).fetchall()
     con.close()
     return [{"open": r[0], "high": r[1], "low": r[2], "close": r[3], "volume": r[4], "time": r[5]} for r in rows]
+
+def get_tasi_latest_pct_map():
+    con = db()
+    rows = con.execute("""
+        SELECT symbol, close FROM live_ticks
+        WHERE market='TASI' ORDER BY ts DESC
+    """).fetchall()
+    con.close()
+    by_sym = {}
+    for sym, c in rows:
+        by_sym.setdefault(str(sym).upper(), []).append(float(c or 0.0))
+    pct_map = {}
+    for sym, vals in by_sym.items():
+        if len(vals) >= 2 and vals[1] > 0:
+            pct_map[sym] = ((vals[0] / vals[1]) - 1.0) * 100.0
+    return pct_map
 
 def get_targets(market, symbol, tf):
     con = db()
@@ -588,7 +604,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 295), symbol, 74, white, anchor="rm", use_rtl=False)
     draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_smart(draw, (345, 305), "اتجاه صاعد" if is_up else "اتجاه هابط", 46, accent_main, anchor="mm", use_rtl=True)
+    draw_smart(draw, (345, 305), "الأكثر ارتفاعا" if is_up else "الأكثر انخفاضا", 44, accent_main, anchor="mm", use_rtl=True)
     draw.rounded_rectangle((620, 255, 1140, 355), radius=22, fill=gold_soft, outline=gold, width=3)
     draw_smart(draw, (880, 305), f"أولوية السهم: {score} من 100", 44, gold, anchor="mm", use_rtl=True)
 
@@ -715,14 +731,15 @@ def create_arabic_radar(market, rows_data):
     W, H = 1600, 380 + max(1, len(rows_to_draw)) * 210
     img = Image.new("RGB", (W, H), "#12172A")
     draw = ImageDraw.Draw(img)
-    draw_smart(draw, (W // 2, 65), "رادار الفريمات الخمسة - الأكثر سيولة", 50, "#F7FAFF", anchor="mm", use_rtl=True)
+    draw_smart(draw, (W // 2, 65), "رادار الفريمات - الأكثر ارتفاعا ثم الأكثر انخفاضا", 48, "#F7FAFF", anchor="mm", use_rtl=True)
     draw_smart(draw, (W // 2, 128), market_label(market), 38, "#18E082", anchor="mm", use_rtl=True)
 
     for idx, entry in enumerate(rows_to_draw):
         row_y = 350 + idx * 210
         item, tf_map, best_res = entry["item"], entry["tf_results"], entry["best"]
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
-        draw_smart(draw, (1530, row_y - 24), str(item["symbol"]), 38, "#FFFFFF", anchor="rm", use_rtl=False)
+        tag = "صاعد" if best_res.get("change", 0) >= 0 else "هابط"
+        draw_smart(draw, (1530, row_y - 24), f"{item['symbol']} [{tag}]", 36, "#FFFFFF", anchor="rm", use_rtl=False)
         if market == "CRYPTO":
             deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
             draw_smart(draw, (1530, row_y + 24), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
@@ -748,7 +765,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, US SPLITS & MOVERS
+# HTTP, TELEGRAM, US SPLITS & GAINERS/LOSERS ORDER
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None, count_td=False):
@@ -788,24 +805,32 @@ async def fetch_us_reverse_split(session, symbol):
     save_us_split(sym, found or {})
     return found
 
-def order_movers_from_cache(market, universe):
+def order_movers_top_gainers_then_losers(market, universe):
     if not universe:
         return []
     pct_map = {}
-    for k, entry in TD_BARS_CACHE.items():
-        if not k.startswith(f"{market}:"):
-            continue
-        sym = k.split(":", 1)[1]
-        bars = (entry.get("tfs") or {}).get("5m") or []
-        if len(bars) >= 2 and bars[-2]["close"]:
-            pct_map[sym] = ((bars[-1]["close"] / bars[-2]["close"]) - 1.0) * 100.0
+    if market == "TASI":
+        pct_map = get_tasi_latest_pct_map()
+    else:
+        for k, entry in TD_BARS_CACHE.items():
+            if not k.startswith(f"{market}:"):
+                continue
+            sym = k.split(":", 1)[1]
+            bars = (entry.get("tfs") or {}).get("5m") or []
+            if len(bars) >= 2 and bars[-2]["close"]:
+                pct_map[sym] = ((bars[-1]["close"] / bars[-2]["close"]) - 1.0) * 100.0
     if not pct_map:
         return universe
-    return sorted(
-        universe,
+    gainers = sorted(
+        [x for x in universe if pct_map.get(str(x["symbol"]).upper(), 0.0) >= 0],
         key=lambda item: pct_map.get(str(item["symbol"]).upper(), -999999.0),
         reverse=True,
     )
+    losers = sorted(
+        [x for x in universe if pct_map.get(str(x["symbol"]).upper(), 0.0) < 0],
+        key=lambda item: pct_map.get(str(item["symbol"]).upper(), 999999.0),
+    )
+    return gainers + losers
 
 async def telegram_text(session, token, chat, message):
     if not token or not chat:
@@ -1215,12 +1240,14 @@ async def process_market(session, market, symbols):
     sent = 0
     if radar_rows:
         p_rad = await asyncio.to_thread(create_arabic_radar, market, radar_rows)
-        if await telegram_photo(session, token, chat, p_rad, radar_rows[0]["item"]["symbol"]):
+        tag0 = "💹" if radar_rows[0]["best"].get("change", 0) >= 0 else "📈"
+        if await telegram_photo(session, token, chat, p_rad, f"{tag0} {radar_rows[0]['item']['symbol']}"):
             sent += 1
     if reports:
         it, tf, res = reports[0]
         p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
-        if await telegram_photo(session, token, chat, p_dash, it["symbol"]):
+        tag1 = "💹" if res.get("change", 0) >= 0 else "📈"
+        if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
             sent += 1
     log.info("%s scanned %s/%s | sent=%s", market, end, len(symbols), sent)
 
@@ -1243,7 +1270,7 @@ async def main():
 
                 for m_key in ("US", "CRYPTO", "TASI"):
                     if universes[m_key]:
-                        universes[m_key] = order_movers_from_cache(m_key, universes[m_key])
+                        universes[m_key] = order_movers_top_gainers_then_losers(m_key, universes[m_key])
                 UNIVERSES_REF.update(universes)
 
                 await asyncio.gather(
@@ -1252,7 +1279,7 @@ async def main():
                     process_market(session, "TASI", universes["TASI"]),
                     return_exceptions=True,
                 )
-                await asyncio.sleep(max(60, SCAN_SECONDS - int(time.monotonic() - t0)))
+                await asyncio.sleep(max(30, SCAN_SECONDS - int(time.monotonic() - t0)))
         finally:
             await runner.cleanup()
 
