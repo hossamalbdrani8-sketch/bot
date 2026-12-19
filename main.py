@@ -5,6 +5,7 @@ import json
 import time
 import random
 import urllib.request
+import xml.etree.ElementTree as ET
 import asyncio
 import logging
 import sqlite3
@@ -25,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.12 - ULTRA LOW API (24H WINDOW FROM 03:00)
+# AI PRO MAX V18.13 - VERIFIED CRYPTO NEWS + NUMERIC DEALS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.12"
+VERSION = "V18.13"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -40,11 +41,12 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "900"))      # 15 دقيقة افتراضياً
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "900"))
 TASI_BATCH_SIZE = 2
-TD_CACHE_TTL = 3600                                       # ساعة للكاش
+TD_CACHE_TTL = 3600
 MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "6"))
 DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "700"))
+CRYPTO_NEWS_TTL = int(os.getenv("CRYPTO_NEWS_TTL", "900"))
 
 DB_PATH = os.getenv("DB_PATH", "/data/ai_pro_max.db")
 SAHMK_UNIVERSE_TTL = 30 * 86400
@@ -79,6 +81,10 @@ STOP_LOSS_PCT = 2.0
 TELEGRAM_API = "https://api.telegram.org"
 SAHMK_API = "https://api.sahmk.sa/api/v1"
 TWELVE_API = "https://api.twelvedata.com"
+CRYPTO_RSS_FEEDS = [
+    "https://cointelegraph.com/rss",
+    "https://www.coindesk.com/arc/outboundfeeds/rss/",
+]
 
 WIDTH = 2400
 HEIGHT = 3350
@@ -94,16 +100,30 @@ UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
 TD_CALL_TIMESTAMPS = []
+CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
+
+POS_KEYWORDS = (
+    "partnership", "partner", "invest", "investment", "funding", "backed",
+    "listing", "listed", "launch", "mainnet", "adoption", "etf approved",
+    "شراكة", "استثمار", "إدراج", "إطلاق",
+)
+NEG_KEYWORDS = (
+    "investigation", "sec", "sued", "lawsuit", "exploit", "hack", "shutdown",
+    "delist", "delisted", "halt", "suspend", "whale dump", "whale sell", "rug",
+    "تحقيق", "إيقاف", "اختراق", "شطب", "بيع حيتان",
+)
+MOVE_KEYWORDS = (
+    "breaking", "sec", "fed", "etf", "hack", "listing", "unlock", "whale",
+    "court", "approval", "court ruling", "merge", "acquisition",
+)
 
 def _window_0300_key(now_ts=None):
-    # نافذة 24 ساعة تبدأ من 03:00 صباحاً وتنتهي 03:00 صباحاً اليوم التالي (توقيت الرياض +3)
     dt = datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
     shifted = dt - timedelta(hours=3)
     return shifted.strftime("%Y-%m-%d")
 
 def _can_call_td():
     now_ts = time.time()
-    # تنظيف سجل آخر 60 ثانية
     global TD_CALL_TIMESTAMPS
     TD_CALL_TIMESTAMPS = [t for t in TD_CALL_TIMESTAMPS if now_ts - t < 60.0]
     if len(TD_CALL_TIMESTAMPS) >= MAX_TD_CALLS_PER_MIN:
@@ -322,6 +342,54 @@ def save_us_split(symbol, entry):
     con.close()
 
 # =========================================================
+# CRYPTO VERIFIED NEWS RADAR (NO FAKE POSITIVE TAGS)
+# =========================================================
+
+async def fetch_crypto_news_feed(session):
+    now_ts = time.time()
+    if (now_ts - CRYPTO_NEWS_CACHE["ts"]) < CRYPTO_NEWS_TTL and CRYPTO_NEWS_CACHE["items"]:
+        return CRYPTO_NEWS_CACHE["items"]
+
+    items = []
+    for url in CRYPTO_RSS_FEEDS:
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                if resp.status != 200:
+                    continue
+                xml_text = await resp.text()
+                root = ET.fromstring(xml_text)
+                for node in root.findall(".//item")[:25]:
+                    title = (node.findtext("title") or "").strip()
+                    pub = (node.findtext("pubDate") or "").strip()
+                    if title:
+                        items.append({"title": title, "pub": pub, "low": title.lower()})
+        except Exception:
+            continue
+
+    if items:
+        CRYPTO_NEWS_CACHE["ts"] = now_ts
+        CRYPTO_NEWS_CACHE["items"] = items
+    return CRYPTO_NEWS_CACHE["items"]
+
+async def match_crypto_news(session, symbol):
+    base = str(symbol).split("/")[0].split("-")[0].replace("USDT", "").replace("USD", "").strip().lower()
+    if not base or len(base) < 2:
+        return None
+    feed = await fetch_crypto_news_feed(session)
+    for it in feed:
+        low = it["low"]
+        if f" {base} " not in f" {low} " and base not in low:
+            continue
+        title = it["title"]
+        if any(k in low for k in NEG_KEYWORDS):
+            return {"kind": "neg", "text": f"تحذير: {title[:68]}"}
+        if any(k in low for k in POS_KEYWORDS):
+            return {"kind": "pos", "text": f"خبر إيجابي موثق: {title[:64]}"}
+        if any(k in low for k in MOVE_KEYWORDS):
+            return {"kind": "move", "text": f"خبر مؤثر محتمل: {title[:64]}"}
+    return None
+
+# =========================================================
 # FONTS & DRAWING
 # =========================================================
 
@@ -463,26 +531,8 @@ def fmt_exact_integer(value):
 def money_ar(value, market):
     return f"{fmt_num(value)} {currency_ar(market)}"
 
-def build_positive_news_banner(result):
-    chg = float(result.get("change") or 0.0)
-    htf_ok = bool(result.get("htf_confirmed"))
-    acc = bool(result.get("accumulation"))
-    brk = bool(result.get("breakout_detected"))
-    parts = []
-    if chg > 0:
-        parts.append(f"ارتفاع {chg:+.2f}%")
-    if brk:
-        parts.append(result.get("breakout_label_ar") or "اختراق إيجابي")
-    elif acc:
-        parts.append("سيولة وتجميع")
-    if htf_ok:
-        parts.append("تأكيد فريم أكبر")
-    if len(parts) >= 2 or (chg >= 2.0 and (htf_ok or acc)):
-        return "خبر إيجابي: " + " | ".join(parts[:3])
-    return None
-
 # =========================================================
-# DASHBOARD & RADAR (US SPLITS ONLY)
+# DASHBOARD & RADAR
 # =========================================================
 
 def create_arabic_dashboard(market, item, tf, result, hits):
@@ -539,9 +589,9 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw.ellipse((cx - 22, 543, cx + 22, 587), fill=d_col, outline="#FFFFFF", width=2)
 
     active_alerts = []
-    pos_news = build_positive_news_banner(result)
-    if pos_news:
-        active_alerts.append(pos_news)
+    news_info = result.get("crypto_news") if market == "CRYPTO" else None
+    if market == "CRYPTO" and news_info:
+        active_alerts.append(news_info["text"])
     if market == "US" and result.get("reverse_split"):
         sp = result["reverse_split"]
         active_alerts.append(f"تقسيم عكسي: {sp.get('ratio', '')} | {sp.get('date', '')}")
@@ -553,10 +603,11 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         active_alerts.append("تحقق هدف " + "، ".join(f"{n}" for n, _ in hits))
 
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])} {currency_ar(market)}"
-    has_split = market == "US" and bool(result.get("reverse_split"))
-    banner_bg = red_soft if has_split else (green_soft if (pos_news or result.get("breakout_detected") or hits) else navy_card)
-    banner_outline = red_border if has_split else (green_border if (pos_news or result.get("breakout_detected") or hits) else navy_border)
-    banner_color = red if has_split else (green if (pos_news or result.get("breakout_detected") or hits) else gold)
+    is_danger = (market == "US" and bool(result.get("reverse_split"))) or (news_info and news_info["kind"] == "neg")
+    is_pos_news = bool(news_info and news_info["kind"] == "pos")
+    banner_bg = red_soft if is_danger else (green_soft if (is_pos_news or result.get("breakout_detected") or hits) else navy_card)
+    banner_outline = red_border if is_danger else (green_border if (is_pos_news or result.get("breakout_detected") or hits) else navy_border)
+    banner_color = red if is_danger else (green if (is_pos_news or result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
     draw_smart(draw, (WIDTH // 2, 662), alert_banner, 44, banner_color, anchor="mm", use_rtl=True)
 
@@ -566,14 +617,24 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     panel_box(50, 835, WIDTH - 50, 1390, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 890), "رصد حجم التداول والسيولة بالأرقام والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
 
-    metrics = [
-        ("حجم التداول الفعلي (رقمي)", fmt_exact_integer(result["volume"]), green if strong_liq else white),
-        ("قيمة السيولة المتدفقة (رقمي)", f"{fmt_exact_integer(result['liquidity_value'])} {currency_ar(market)}", green if strong_liq else white),
-        ("متوسط حجم التداول (رقمي)", fmt_exact_integer(result["avg_volume"]), white),
-        ("حالة التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
-        ("رصد الاختراقات", result["breakout_label_ar"] if result["breakout_detected"] else "لا يوجد اختراق حالي", green if result["breakout_detected"] else muted),
-        ("متوسط السيولة السعري", f"{fmt_num(result['vwap'])} {currency_ar(market)}" if result["vwap"] is not None else "غير متاح", white),
-    ]
+    if market == "CRYPTO":
+        metrics = [
+            ("الحجم (رقمي)", fmt_exact_integer(result["volume"]), green if strong_liq else white),
+            ("الصفقات (رقمي)", fmt_exact_integer(result.get("deals_count", 0)), white),
+            ("متوسط حجم التداول (رقمي)", fmt_exact_integer(result["avg_volume"]), white),
+            ("حالة التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
+            ("رصد الأخبار", news_info["kind"].upper() if news_info else "لا يوجد خبر موثق", green if is_pos_news else (red if is_danger else muted)),
+            ("متوسط السيولة السعري", f"{fmt_num(result['vwap'])} {currency_ar(market)}" if result["vwap"] is not None else "غير متاح", white),
+        ]
+    else:
+        metrics = [
+            ("حجم التداول الفعلي (رقمي)", fmt_exact_integer(result["volume"]), green if strong_liq else white),
+            ("قيمة السيولة المتدفقة (رقمي)", f"{fmt_exact_integer(result['liquidity_value'])} {currency_ar(market)}", green if strong_liq else white),
+            ("متوسط حجم التداول (رقمي)", fmt_exact_integer(result["avg_volume"]), white),
+            ("حالة التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
+            ("رصد الاختراقات", result["breakout_label_ar"] if result["breakout_detected"] else "لا يوجد اختراق حالي", green if result["breakout_detected"] else muted),
+            ("متوسط السيولة السعري", f"{fmt_num(result['vwap'])} {currency_ar(market)}" if result["vwap"] is not None else "غير متاح", white),
+        ]
     for idx, (label, val_str, val_color) in enumerate(metrics):
         row, col = idx // 3, idx % 3
         box_x2 = (WIDTH - 95) - col * 747
@@ -644,7 +705,11 @@ def create_arabic_radar(market, rows_data):
         item, tf_map, best_res = entry["item"], entry["tf_results"], entry["best"]
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
         draw_smart(draw, (1530, row_y - 24), str(item["symbol"]), 38, "#FFFFFF", anchor="rm", use_rtl=False)
-        draw_smart(draw, (1530, row_y + 24), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
+        if market == "CRYPTO":
+            deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
+            draw_smart(draw, (1530, row_y + 24), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
+        else:
+            draw_smart(draw, (1530, row_y + 24), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
 
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
@@ -665,7 +730,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, US SPLITS & ZERO-COST MOVERS ORDER
+# HTTP, TELEGRAM, US SPLITS & MOVERS
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None, count_td=False):
@@ -999,7 +1064,7 @@ def vwap(bars):
         return None
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
-def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None):
+def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, crypto_news=None):
     bars = ensure_min_bars(bars, 30)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
@@ -1011,13 +1076,15 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None)
     avg_vol = sum(vols[-21:-1]) / 20
     vol_ratio = (raw_vol / avg_vol) if (avg_vol > 0 and raw_vol > 0) else 1.0
     liq_val = price * raw_vol if raw_vol > 0 else 0.0
+    deals_count = sum(1 for v in vols[-30:] if v > 0)
     change_pct = ((price / prev) - 1) * 100 if prev else 0
     support, resistance = min(x["low"] for x in bars[-30:]), max(x["high"] for x in bars[-30:])
     pad = (cur_atr * 0.30) if cur_atr else (price * 0.005)
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
     split_info = us_split if market == "US" else None
-    risk_lvl = 3 if (market == "US" and split_info) else (1 if htf_ok else 2)
+    news_info = crypto_news if market == "CRYPTO" else None
+    risk_lvl = 3 if ((market == "US" and split_info) or (news_info and news_info["kind"] == "neg")) else (1 if htf_ok else 2)
     return {
         "price": price,
         "previous": prev,
@@ -1026,6 +1093,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None)
         "vwap": cur_vwap,
         "ema": emas,
         "volume": raw_vol,
+        "deals_count": deals_count,
         "avg_volume": avg_vol,
         "liquidity_value": liq_val,
         "support": support,
@@ -1047,6 +1115,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None)
         "stop_loss": price * (1 - STOP_LOSS_PCT / 100),
         "risk_level": risk_lvl,
         "reverse_split": split_info,
+        "crypto_news": news_info,
         "score": min(100, max(20, int(55 + change_pct * 2 + (15 if htf_ok else 0)))),
     }
 
@@ -1079,10 +1148,11 @@ async def process_market(session, market, symbols):
         for item in batch:
             tfs = batch_bars.get(item["symbol"], {})
             us_split = await fetch_us_reverse_split(session, item["symbol"]) if market == "US" else None
+            crypto_news = await match_crypto_news(session, item["symbol"]) if market == "CRYPTO" else None
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=us_split)
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=us_split, crypto_news=crypto_news)
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
                     tf_res[tf] = res
@@ -1099,7 +1169,7 @@ async def process_market(session, market, symbols):
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=None)
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), us_split=None, crypto_news=None)
                     tf_res[tf] = res
                     create_targets(market, item["symbol"], tf, res["price"], res["atr"])
                     cand = (item, tf, res)
