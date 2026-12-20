@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.16 - FULL CODE (SAHMK FALLBACK + TASI FIX)
+# AI PRO MAX V18.17 - TASI BULK QUOTE FALLBACK (SAHMK)
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.16"
+VERSION = "V18.17"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -105,6 +105,7 @@ SPLITS_MEM_CACHE = {}
 TD_CALL_TIMESTAMPS = []
 CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
 CRYPTO_VOL_CACHE = {}
+SAHMK_BULK_CACHE = {"ts": 0.0, "map": {}}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -807,7 +808,7 @@ async def _sahmk_get(session, path, params=None):
             continue
     return None, last_status
 
-def _extract_sahmk_price(qdata):
+def _extract_sahmk_quote_obj(qdata):
     if not isinstance(qdata, dict):
         return None
     q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
@@ -815,7 +816,7 @@ def _extract_sahmk_price(qdata):
         q = q[0]
     if not isinstance(q, dict):
         return None
-    for k in ("price", "close", "last_price", "current_price", "last", "trade_price"):
+    for k in ("price", "close", "last_price", "current_price", "last", "trade_price", "previous_close", "open"):
         v = q.get(k)
         if v is not None:
             try:
@@ -825,6 +826,24 @@ def _extract_sahmk_price(qdata):
             except Exception:
                 pass
     return None
+
+async def _refresh_sahmk_bulk_map(session):
+    now_ts = time.time()
+    if SAHMK_BULK_CACHE["map"] and (now_ts - SAHMK_BULK_CACHE["ts"]) < 180:
+        return SAHMK_BULK_CACHE["map"]
+    data, _ = await _sahmk_get(session, "/companies/", params={"market": "TASI", "limit": 500})
+    rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
+    bmap = {}
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        sym = str(it.get("symbol") or it.get("ticker") or it.get("code") or "").replace(".SR", "").strip()
+        if sym:
+            bmap[sym] = it
+    if bmap:
+        SAHMK_BULK_CACHE["ts"] = now_ts
+        SAHMK_BULK_CACHE["map"] = bmap
+    return SAHMK_BULK_CACHE["map"]
 
 async def fetch_us_reverse_split(session, symbol):
     sym = symbol.upper()
@@ -1108,9 +1127,19 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
 
 async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
+    extracted = None
     if SAHMK_API_KEY:
-        qdata, status = await _sahmk_get(session, f"/companies/{clean_sym}/")
-        extracted = _extract_sahmk_price(qdata)
+        for path in (f"/companies/{clean_sym}/", f"/companies/{clean_sym}.SR/", f"/quotes/{clean_sym}/"):
+            qdata, _ = await _sahmk_get(session, path)
+            extracted = _extract_sahmk_quote_obj(qdata)
+            if extracted:
+                break
+        if not extracted:
+            bmap = await _refresh_sahmk_bulk_map(session)
+            row_obj = bmap.get(clean_sym)
+            if row_obj:
+                extracted = _extract_sahmk_quote_obj(row_obj)
+
         if extracted:
             q, p = extracted
             store_live_tick(
@@ -1122,8 +1151,6 @@ async def sa_bars_all_tf(session, symbol):
                 p,
                 float(q.get("volume") or q.get("traded_volume") or q.get("vol") or 0),
             )
-        else:
-            log.warning("SAHMK_QUOTE_MISS sym=%s status=%s", clean_sym, status)
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if ticks:
         return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
