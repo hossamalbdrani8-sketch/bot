@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.19 - REAL SAHMK /quote/{symbol}/ + CLEANUP
+# AI PRO MAX V18.20 - CLEAN RADAR + REAL SAHMK /quote/{sym}/
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.19"
+VERSION = "V18.20"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -765,18 +765,27 @@ def create_arabic_radar(market, rows_data):
         row_y = 350 + idx * 210
         item, tf_map, best_res = entry["item"], entry["tf_results"], entry["best"]
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
-        tag = "صاعد" if best_res.get("change", 0) >= 0 else "هابط"
-        draw_smart(draw, (1530, row_y - 24), f"{item['symbol']} [{tag}]", 36, "#FFFFFF", anchor="rm", use_rtl=False)
+        is_up = best_res.get("change", 0) >= 0
+
+        tag_text = "صاعد ▲" if is_up else "هابط ▼"
+        tag_color = "#18E082" if is_up else "#FF4D64"
+        tag_bg = "#0E3126" if is_up else "#36111C"
+
+        sym_str = str(item["symbol"])
+        draw_smart(draw, (1530, row_y - 34), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
+        draw.rounded_rectangle((1265, row_y - 62, 1415, row_y - 6), radius=12, fill=tag_bg, outline=tag_color, width=2)
+        draw_smart(draw, (1340, row_y - 34), tag_text, 28, tag_color, anchor="mm", use_rtl=True)
+
         if market == "CRYPTO":
             deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
-            draw_smart(draw, (1530, row_y + 24), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1530, row_y + 28), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
         else:
-            draw_smart(draw, (1530, row_y + 24), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1530, row_y + 28), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
 
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
-            draw_smart(draw, (1320, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
-            draw_smart(draw, (1320, row_y + 22), f"نسبة التقسيم: {sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1220, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1220, row_y + 22), f"نسبة التقسيم: {sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
 
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
             cx = 920 - f_idx * 135
