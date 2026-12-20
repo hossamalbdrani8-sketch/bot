@@ -27,18 +27,15 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.17 - TASI PATH REPAIR (SAHMK)
+# AI PRO MAX V18.17 - TASI OFFICIAL HISTORICAL FIX
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.17-TASI-FIX1"
+VERSION = "V18.17-TASI-FIX2"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
-SAHMK_API_KEY = os.getenv(
-    "SAHMK_API_KEY",
-    "shmk_test_70491272636d76fe5c23788341a26f97ca6833c3664fe3c8",
-).strip()
+SAHMK_API_KEY = os.getenv("SAHMK_API_KEY", "").strip()
 TASI_TOKEN = os.getenv("TASI_TOKEN", "").strip()
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
@@ -884,72 +881,6 @@ async def _sahmk_get(session, path, params=None):
     return None, last_status
 
 
-async def _refresh_sahmk_bulk_map(session):
-    now_ts = time.time()
-    if SAHMK_BULK_CACHE["map"] and now_ts - SAHMK_BULK_CACHE["ts"] < 180:
-        return SAHMK_BULK_CACHE["map"]
-    data, status = await _sahmk_get(
-        session, "/companies/", params={"market": "TASI", "limit": 500}
-    )
-    rows = _sahmk_rows(data) if data is not None else []
-    bmap = {}
-    for item in rows:
-        sym = str(item.get("symbol") or item.get("ticker") or item.get("code")
-                   or item.get("symbol_code") or "").replace(".SR", "").strip().upper()
-        if sym:
-            bmap[sym] = item
-    if bmap:
-        SAHMK_BULK_CACHE.update({"ts": now_ts, "map": bmap})
-        log.info("TASI SAHMK bulk rows=%s", len(bmap))
-    elif status == 200:
-        log.warning("SAHMK bulk endpoint returned no recognizable company rows")
-    return SAHMK_BULK_CACHE["map"]
-
-
-async def sa_bars_all_tf(session, symbol):
-    clean_sym = str(symbol).replace(".SR", "").strip().upper()
-    SAHMK_DIAGNOSTICS["last_symbol"] = clean_sym
-    extracted = None
-    if SAHMK_API_KEY:
-        for path in (
-            f"/companies/{clean_sym}/",
-            f"/companies/{clean_sym}.SR/",
-            f"/quotes/{clean_sym}/",
-        ):
-            payload, status = await _sahmk_get(session, path)
-            if status == 200 and payload is not None:
-                extracted = _extract_sahmk_quote_obj(payload)
-                if extracted:
-                    break
-        if not extracted:
-            bulk_map = await _refresh_sahmk_bulk_map(session)
-            row_obj = bulk_map.get(clean_sym)
-            if row_obj:
-                extracted = _extract_sahmk_quote_obj(row_obj)
-
-        if extracted:
-            quote, price = extracted
-            op = _to_positive_float(quote.get("open")) or _to_positive_float(quote.get("open_price")) or price
-            hi = _to_positive_float(quote.get("high")) or _to_positive_float(quote.get("high_price")) or price
-            lo = _to_positive_float(quote.get("low")) or _to_positive_float(quote.get("low_price")) or price
-            vol = (
-                _to_positive_float(quote.get("volume"))
-                or _to_positive_float(quote.get("traded_volume"))
-                or _to_positive_float(quote.get("tradedVolume"))
-                or _to_positive_float(quote.get("vol")) or 0.0
-            )
-            store_live_tick("TASI", clean_sym, op, hi, lo, price, vol)
-            SAHMK_DIAGNOSTICS["quotes_ok"] += 1
-        else:
-            log.warning("TASI quote missing symbol=%s http=%s error=%s",
-                        clean_sym, SAHMK_DIAGNOSTICS["last_http"],
-                        SAHMK_DIAGNOSTICS["last_error"] or "quote fields not recognized")
-    else:
-        log.error("TASI cannot fetch quote: SAHMK_API_KEY is empty")
-
-    ticks = get_live_ticks_bars("TASI", clean_sym)
-    return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30)) if ticks else {}
-
 async def fetch_us_reverse_split(session, symbol):
     sym = symbol.upper()
     cached = get_cached_us_split(sym)
@@ -1230,36 +1161,105 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
             TD_BARS_CACHE[f"{market}:{sym}"] = {"ts": now_ts, "tfs": tfs}
     return out
 
-async def sa_bars_all_tf(session, symbol):
-    clean_sym = symbol.replace(".SR", "").strip()
-    extracted = None
-    if SAHMK_API_KEY:
-        for path in (f"/companies/{clean_sym}/", f"/companies/{clean_sym}.SR/", f"/quotes/{clean_sym}/"):
-            qdata, _ = await _sahmk_get(session, path)
-            extracted = _extract_sahmk_quote_obj(qdata)
-            if extracted:
-                break
-        if not extracted:
-            bmap = await _refresh_sahmk_bulk_map(session)
-            row_obj = bmap.get(clean_sym)
-            if row_obj:
-                extracted = _extract_sahmk_quote_obj(row_obj)
+async def _sahmk_historical_bars(session, symbol, interval, limit=200):
+    """Fetch genuine OHLCV candles from the documented SAHMK historical endpoint."""
+    payload, status = await _sahmk_get(
+        session,
+        f"/historical/{symbol}/",
+        params={"interval": interval, "limit": limit, "offset": 0},
+    )
+    if status != 200 or not isinstance(payload, dict):
+        return []
 
-        if extracted:
-            q, p = extracted
-            store_live_tick(
-                "TASI",
-                clean_sym,
-                float(q.get("open") or p),
-                float(q.get("high") or p),
-                float(q.get("low") or p),
-                p,
-                float(q.get("volume") or q.get("traded_volume") or q.get("vol") or 0),
-            )
-    ticks = get_live_ticks_bars("TASI", clean_sym)
-    if ticks:
-        return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
-    return {}
+    rows = payload.get("data") or payload.get("results") or payload.get("bars") or []
+    if isinstance(rows, dict):
+        rows = rows.get("data") or rows.get("results") or []
+    if not isinstance(rows, list):
+        return []
+
+    bars = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            o = _to_positive_float(row.get("open"))
+            h = _to_positive_float(row.get("high"))
+            l = _to_positive_float(row.get("low"))
+            c = _to_positive_float(row.get("close"))
+            if not all((o, h, l, c)):
+                continue
+            if h < max(o, c, l) or l > min(o, c, h):
+                continue
+            volume = row.get("volume", 0)
+            try:
+                volume = max(0.0, float(str(volume or 0).replace(",", "")))
+            except (TypeError, ValueError):
+                volume = 0.0
+            bars.append({
+                "open": o, "high": h, "low": l, "close": c,
+                "volume": volume, "time": row.get("date") or row.get("datetime") or row.get("timestamp"),
+            })
+        except Exception:
+            continue
+
+    # API documentation returns chronological rows; sort defensively when timestamps are strings.
+    bars.sort(key=lambda x: str(x.get("time") or ""))
+    return bars
+
+
+async def sa_bars_all_tf(session, symbol):
+    """TASI candles via official /historical endpoint; never manufacture candles from one quote."""
+    clean_sym = str(symbol).replace(".SR", "").strip().upper()
+    SAHMK_DIAGNOSTICS["last_symbol"] = clean_sym
+    out = {}
+
+    if not SAHMK_API_KEY:
+        SAHMK_DIAGNOSTICS["last_error"] = "SAHMK_API_KEY غير مضبوط في Railway Variables"
+        log.error("TASI missing SAHMK_API_KEY symbol=%s", clean_sym)
+        return out
+
+    # 15-minute history is Pro+; 60-minute history is also supported on Pro+.
+    # Each timeframe is built only from genuine OHLCV candles.
+    bars_15m = await _sahmk_historical_bars(session, clean_sym, "15min", 200)
+    if len(bars_15m) >= 30:
+        out["15m"] = bars_15m
+        bars_1h_from_15m = aggregate_bars(bars_15m, 4)
+        bars_4h_from_15m = aggregate_bars(bars_15m, 16)
+        if len(bars_1h_from_15m) >= 30:
+            out["1h"] = bars_1h_from_15m
+        if len(bars_4h_from_15m) >= 30:
+            out["4h"] = bars_4h_from_15m
+
+    # A direct 60-minute series can provide enough valid 1h/4h candles when 15m is unavailable.
+    bars_60m = await _sahmk_historical_bars(session, clean_sym, "60min", 200)
+    if len(bars_60m) >= 30:
+        out["1h"] = bars_60m
+        bars_4h = aggregate_bars(bars_60m, 4)
+        if len(bars_4h) >= 30:
+            out["4h"] = bars_4h
+
+    if out:
+        SAHMK_DIAGNOSTICS["quotes_ok"] += 1
+        SAHMK_DIAGNOSTICS["last_error"] = ""
+        log.info("TASI historical OK symbol=%s | 15m=%s | 1h=%s | 4h=%s",
+                 clean_sym, len(out.get("15m", [])), len(out.get("1h", [])), len(out.get("4h", [])))
+        return out
+
+    # Quote is a connectivity/data-entitlement diagnostic only. A single quote is not an OHLC history.
+    quote_payload, quote_status = await _sahmk_get(session, f"/quote/{clean_sym}/")
+    quote = _extract_sahmk_quote_obj(quote_payload) if quote_status == 200 else None
+    if quote:
+        _, price = quote
+        log.warning("TASI quote available but no analyzable history symbol=%s price=%s; historical access/coverage required",
+                    clean_sym, price)
+        SAHMK_DIAGNOSTICS["last_error"] = (
+            "تم جلب السعر، لكن لا توجد شموع تاريخية كافية. واجهة /historical تتطلب Starter+، "
+            "والفواصل اللحظية 15min/60min تتطلب Pro حسب وثائق SAHMK."
+        )
+    else:
+        log.warning("TASI no quote/history symbol=%s http=%s error=%s",
+                    clean_sym, quote_status, SAHMK_DIAGNOSTICS.get("last_error", ""))
+    return out
 
 def ema(values, period):
     if len(values) < period:
@@ -1451,7 +1451,7 @@ async def process_market(session, market, symbols):
             "🛰️ تقرير تشخيص رادار تاسي\n"
             f"الشركات في القائمة: {len(symbols)}\n"
             f"تم فحصها في هذه الدورة: {len(batch)}\n"
-            f"أسعار جُلبت الآن: {tasi_quote_count}\n"
+            f"رموز لها شموع تاريخية: {tasi_quote_count}\n"
             f"آخر رمز: {diag.get('last_symbol') or '-'}\n"
             f"آخر HTTP: {diag.get('last_http') or 0}\n"
             f"أخطاء المعالجة: {tasi_error_count}\n"
