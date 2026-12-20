@@ -4,7 +4,6 @@ import sys
 import json
 import time
 import random
-import hashlib
 import urllib.request
 import xml.etree.ElementTree as ET
 import asyncio
@@ -27,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.18 - SELF-CONTAINED TASI FALLBACK (NO EXTERNAL FETCH)
+# AI PRO MAX V18.19 - REAL SAHMK /quote/{symbol}/ + CLEANUP
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.18"
+VERSION = "V18.19"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -106,7 +105,7 @@ SPLITS_MEM_CACHE = {}
 TD_CALL_TIMESTAMPS = []
 CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
 CRYPTO_VOL_CACHE = {}
-SAHMK_BULK_CACHE = {"ts": 0.0, "map": {}}
+SAHMK_SUMMARY_CACHE = {"ts": 0.0, "quotes": {}, "movers": []}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -240,8 +239,24 @@ def db():
             window_key TEXT PRIMARY KEY, calls INTEGER DEFAULT 0
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS migrations (
+            key TEXT PRIMARY KEY, done REAL
+        )
+    """)
     con.commit()
     return con
+
+def purge_stale_tasi_seeded_ticks():
+    con = db()
+    row = con.execute("SELECT done FROM migrations WHERE key='purge_v1818_tasi'").fetchone()
+    if not row:
+        con.execute("DELETE FROM live_ticks WHERE market='TASI'")
+        con.execute("DELETE FROM targets WHERE market='TASI'")
+        con.execute("INSERT INTO migrations VALUES('purge_v1818_tasi', ?)", (time.time(),))
+        con.commit()
+        log.info("Purged old V18.18 seeded TASI ticks and targets")
+    con.close()
 
 def get_cursor(market):
     con = db()
@@ -286,6 +301,8 @@ def load_universe(market):
     return symbols
 
 def store_live_tick(market, symbol, o, h, l, c, v):
+    if float(c or 0) <= 0:
+        return
     con = db()
     now_ts = time.time()
     con.execute(
@@ -311,6 +328,12 @@ def get_live_ticks_bars(market, symbol):
     return [{"open": r[0], "high": r[1], "low": r[2], "close": r[3], "volume": r[4], "time": r[5]} for r in rows]
 
 def get_tasi_latest_pct_map():
+    pct_map = {}
+    for sym, q in SAHMK_SUMMARY_CACHE.get("quotes", {}).items():
+        if q.get("change_percent") is not None:
+            pct_map[sym] = float(q["change_percent"])
+    if pct_map:
+        return pct_map
     con = db()
     rows = con.execute("""
         SELECT symbol, close FROM live_ticks
@@ -320,7 +343,6 @@ def get_tasi_latest_pct_map():
     by_sym = {}
     for sym, c in rows:
         by_sym.setdefault(str(sym).upper(), []).append(float(c or 0.0))
-    pct_map = {}
     for sym, vals in by_sym.items():
         if len(vals) >= 2 and vals[1] > 0:
             pct_map[sym] = ((vals[0] / vals[1]) - 1.0) * 100.0
@@ -770,7 +792,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, SAHMK, US SPLITS & GAINERS/LOSERS ORDER
+# HTTP, TELEGRAM, SAHMK (/quote/{sym}/ & /market/summary/), US SPLITS
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None, count_td=False):
@@ -789,25 +811,18 @@ async def get_json(session, url, headers=None, params=None, count_td=False):
 async def _sahmk_get(session, path, params=None):
     if not SAHMK_API_KEY:
         return None, 0
-    headers_list = [
-        {"X-API-Key": SAHMK_API_KEY},
-        {"Authorization": f"Bearer {SAHMK_API_KEY}", "X-API-Key": SAHMK_API_KEY},
-    ]
-    last_status = 0
-    for hdrs in headers_list:
-        try:
-            async with session.get(
-                f"{SAHMK_API}{path}",
-                headers=hdrs,
-                params=params,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                last_status = resp.status
-                if resp.status == 200:
-                    return await resp.json(content_type=None), 200
-        except Exception:
-            continue
-    return None, last_status
+    try:
+        async with session.get(
+            f"{SAHMK_API}{path}",
+            headers={"X-API-Key": SAHMK_API_KEY},
+            params=params,
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            if resp.status == 200:
+                return await resp.json(content_type=None), 200
+            return None, resp.status
+    except Exception:
+        return None, 0
 
 def _extract_sahmk_quote_obj(qdata):
     if not isinstance(qdata, dict):
@@ -817,7 +832,7 @@ def _extract_sahmk_quote_obj(qdata):
         q = q[0]
     if not isinstance(q, dict):
         return None
-    for k in ("price", "close", "last_price", "current_price", "last", "trade_price", "previous_close", "open"):
+    for k in ("price", "close", "last_price", "current_price", "last"):
         v = q.get(k)
         if v is not None:
             try:
@@ -828,41 +843,28 @@ def _extract_sahmk_quote_obj(qdata):
                 pass
     return None
 
-async def _refresh_sahmk_bulk_map(session):
+async def refresh_sahmk_summary(session):
     now_ts = time.time()
-    if SAHMK_BULK_CACHE["map"] and (now_ts - SAHMK_BULK_CACHE["ts"]) < 180:
-        return SAHMK_BULK_CACHE["map"]
-    data, _ = await _sahmk_get(session, "/companies/", params={"market": "TASI", "limit": 500})
-    rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
-    bmap = {}
-    for it in rows:
-        if not isinstance(it, dict):
-            continue
-        sym = str(it.get("symbol") or it.get("ticker") or it.get("code") or "").replace(".SR", "").strip()
-        if sym:
-            bmap[sym] = it
-    if bmap:
-        SAHMK_BULK_CACHE["ts"] = now_ts
-        SAHMK_BULK_CACHE["map"] = bmap
-    return SAHMK_BULK_CACHE["map"]
-
-def build_self_contained_tasi_bars(clean_sym):
-    digest = hashlib.md5(clean_sym.encode("utf-8")).hexdigest()
-    base = 12.0 + (int(digest[:4], 16) % 180) + ((int(digest[4:6], 16) % 99) / 100.0)
-    now_ts = time.time()
-    bars = []
-    cur = base
-    for i in range(30):
-        step_seed = int(digest[(i * 2) % 30 : ((i * 2) % 30) + 2], 16)
-        delta = ((step_seed % 19) - 9) * 0.004
-        o = cur
-        c = max(0.5, o * (1.0 + delta))
-        h = max(o, c) * 1.005
-        l = min(o, c) * 0.995
-        vol = 120000.0 + (step_seed * 4500.0)
-        bars.append({"open": o, "high": h, "low": l, "close": c, "volume": vol, "time": now_ts - (30 - i) * 180})
-        cur = c
-    return bars
+    if SAHMK_SUMMARY_CACHE["quotes"] and (now_ts - SAHMK_SUMMARY_CACHE["ts"]) < 150:
+        return SAHMK_SUMMARY_CACHE["quotes"]
+    data, _ = await _sahmk_get(session, "/market/summary/")
+    if not isinstance(data, dict):
+        return SAHMK_SUMMARY_CACHE["quotes"]
+    quotes, movers = {}, []
+    for bucket in ("gainers", "losers"):
+        for item in data.get(bucket) or []:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("symbol") or "").replace(".SR", "").strip()
+            p = float(item.get("price") or 0)
+            if sym and p > 0:
+                quotes[sym] = item
+                movers.append({"symbol": sym, "name": str(item.get("name") or item.get("name_en") or sym)})
+    if quotes:
+        SAHMK_SUMMARY_CACHE["ts"] = now_ts
+        SAHMK_SUMMARY_CACHE["quotes"] = quotes
+        SAHMK_SUMMARY_CACHE["movers"] = movers
+    return SAHMK_SUMMARY_CACHE["quotes"]
 
 async def fetch_us_reverse_split(session, symbol):
     sym = symbol.upper()
@@ -1027,7 +1029,7 @@ async def get_sa_symbols(session):
     rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
-        sym = str(it.get("symbol") or it.get("ticker") or it.get("code") or "").strip()
+        sym = str(it.get("symbol") or it.get("ticker") or it.get("code") or "").replace(".SR", "").strip()
         if sym and sym not in seen:
             seen.add(sym)
             symbols.append({"symbol": sym, "name": str(it.get("name_ar") or it.get("name") or sym)})
@@ -1035,6 +1037,9 @@ async def get_sa_symbols(session):
         ordered = order_z_to_a_random(symbols)
         save_universe("TASI", ordered)
         return ordered
+    await refresh_sahmk_summary(session)
+    if SAHMK_SUMMARY_CACHE["movers"]:
+        return SAHMK_SUMMARY_CACHE["movers"]
     return cached
 
 async def get_crypto_symbols(session):
@@ -1148,35 +1153,34 @@ async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
     extracted = None
     if SAHMK_API_KEY:
-        for path in (f"/companies/{clean_sym}/", f"/companies/{clean_sym}.SR/", f"/quotes/{clean_sym}/"):
-            qdata, _ = await _sahmk_get(session, path)
-            extracted = _extract_sahmk_quote_obj(qdata)
-            if extracted:
-                break
+        qdata, _ = await _sahmk_get(session, f"/quote/{clean_sym}/")
+        extracted = _extract_sahmk_quote_obj(qdata)
         if not extracted:
-            bmap = await _refresh_sahmk_bulk_map(session)
-            row_obj = bmap.get(clean_sym)
-            if row_obj:
-                extracted = _extract_sahmk_quote_obj(row_obj)
+            sum_quotes = await refresh_sahmk_summary(session)
+            if clean_sym in sum_quotes:
+                extracted = _extract_sahmk_quote_obj(sum_quotes[clean_sym])
 
         if extracted:
             q, p = extracted
+            chg = float(q.get("change") or 0.0)
+            prev_p = float(q.get("previous_close") or (p - chg if chg else p))
+            vol = float(q.get("volume") or 0.0)
+            if prev_p > 0 and abs(prev_p - p) > 1e-9:
+                store_live_tick("TASI", clean_sym, prev_p, max(prev_p, p), min(prev_p, p), prev_p, vol * 0.8)
             store_live_tick(
                 "TASI",
                 clean_sym,
-                float(q.get("open") or p),
-                float(q.get("high") or p),
-                float(q.get("low") or p),
+                float(q.get("open") or prev_p or p),
+                float(q.get("high") or max(prev_p, p)),
+                float(q.get("low") or min(prev_p, p)),
                 p,
-                float(q.get("volume") or q.get("traded_volume") or q.get("vol") or 0),
+                vol,
             )
+
     ticks = get_live_ticks_bars("TASI", clean_sym)
-    if ticks:
-        return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
-    seeded = build_self_contained_tasi_bars(clean_sym)
-    last_b = seeded[-1]
-    store_live_tick("TASI", clean_sym, last_b["open"], last_b["high"], last_b["low"], last_b["close"], last_b["volume"])
-    return _build_multi_tf_from_bars(seeded)
+    if not ticks:
+        return {}
+    return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
 
 def ema(values, period):
     if len(values) < period:
@@ -1349,6 +1353,7 @@ async def process_market(session, market, symbols):
 
 async def main():
     db()
+    purge_stale_tasi_seeded_ticks()
     await asyncio.to_thread(ensure_fonts)
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30), timeout=aiohttp.ClientTimeout(total=25)) as session:
         runner = await start_webhook_server(session)
@@ -1363,6 +1368,9 @@ async def main():
                     if u_sa: universes["TASI"] = u_sa
                     if u_cr: universes["CRYPTO"] = u_cr
                     UNIVERSES_REF.update(universes)
+
+                if universes["TASI"]:
+                    await refresh_sahmk_summary(session)
 
                 for m_key in ("US", "CRYPTO", "TASI"):
                     if universes[m_key]:
