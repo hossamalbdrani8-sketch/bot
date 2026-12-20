@@ -30,14 +30,11 @@ except ImportError:
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.17"
+VERSION = "V18.18 TASI PARSER FIX"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
-SAHMK_API_KEY = os.getenv(
-    "SAHMK_API_KEY",
-    "shmk_test_70491272636d76fe5c23788341a26f97ca6833c3664fe3c8",
-).strip()
+SAHMK_API_KEY = os.getenv("SAHMK_API_KEY", "").strip()
 TASI_TOKEN = os.getenv("TASI_TOKEN", "").strip()
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
@@ -829,23 +826,50 @@ def _extract_sahmk_quote_obj(qdata):
     return None
 
 def _sahmk_rows(data):
-    """Normalize common SAHMK response envelopes into a list of dictionaries."""
-    if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    if not isinstance(data, dict):
-        return []
-    for key in ("results", "data", "companies", "items", "quotes"):
-        value = data.get(key)
-        if isinstance(value, list):
-            return [x for x in value if isinstance(x, dict)]
-        if isinstance(value, dict):
-            for nested in ("results", "items", "companies", "quotes"):
-                if isinstance(value.get(nested), list):
-                    return [x for x in value[nested] if isinstance(x, dict)]
-    return []
+    """Extract company/quote rows from common and nested JSON response shapes."""
+    rows = []
+    seen = set()
+    containers = ("results", "data", "companies", "items", "quotes", "stocks", "securities", "payload", "response")
+
+    def walk(obj, depth=0):
+        if depth > 7 or obj is None:
+            return
+        if isinstance(obj, list):
+            for item in obj:
+                walk(item, depth + 1)
+            return
+        if not isinstance(obj, dict):
+            return
+
+        # A record is recognized by any known symbol/code field.
+        symbol_keys = ("symbol", "ticker", "code", "security_code", "stock_code", "company_code", "symbol_code")
+        if any(obj.get(k) not in (None, "") for k in symbol_keys):
+            marker = id(obj)
+            if marker not in seen:
+                seen.add(marker)
+                rows.append(obj)
+            return
+
+        # Some APIs return {"2222": {"name": ..., "price": ...}, ...}.
+        for key, value in obj.items():
+            if isinstance(value, dict):
+                if str(key).strip().replace(".SR", "").isdigit():
+                    candidate = dict(value)
+                    candidate.setdefault("symbol", str(key).strip())
+                    marker = id(value)
+                    if marker not in seen:
+                        seen.add(marker)
+                        rows.append(candidate)
+                else:
+                    walk(value, depth + 1)
+            elif isinstance(value, list):
+                walk(value, depth + 1)
+
+    walk(data)
+    return rows
 
 def _sahmk_symbol(row):
-    for key in ("symbol", "ticker", "code", "security_code", "stock_code", "company_code"):
+    for key in ("symbol", "ticker", "code", "security_code", "stock_code", "company_code", "symbol_code"):
         value = row.get(key)
         if value is not None:
             return str(value).upper().replace(".SR", "").strip()
