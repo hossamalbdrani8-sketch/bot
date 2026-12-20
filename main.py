@@ -26,24 +26,27 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.15 - 3M CYCLE + TOP GAINERS/LOSERS (3 MARKETS)
+# AI PRO MAX V18.16 - FULL CODE (SAHMK FALLBACK + TASI FIX)
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.15"
+VERSION = "V18.16"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
-SAHMK_API_KEY = os.getenv("SAHMK_API_KEY", "").strip()
+SAHMK_API_KEY = os.getenv(
+    "SAHMK_API_KEY",
+    "shmk_test_70491272636d76fe5c23788341a26f97ca6833c3664fe3c8",
+).strip()
 TASI_TOKEN = os.getenv("TASI_TOKEN", "").strip()
 TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
-SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))      # 3 دقائق
+SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 TASI_BATCH_SIZE = 2
-TD_CACHE_TTL = 1800                                       # 30 دقيقة لحماية API
+TD_CACHE_TTL = 1800
 MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "7"))
 DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "750"))
 CRYPTO_NEWS_TTL = int(os.getenv("CRYPTO_NEWS_TTL", "900"))
@@ -765,7 +768,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, US SPLITS & GAINERS/LOSERS ORDER
+# HTTP, TELEGRAM, SAHMK, US SPLITS & GAINERS/LOSERS ORDER
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None, count_td=False):
@@ -780,6 +783,48 @@ async def get_json(session, url, headers=None, params=None, count_td=False):
             return await resp.json(content_type=None)
     except Exception:
         return None
+
+async def _sahmk_get(session, path, params=None):
+    if not SAHMK_API_KEY:
+        return None, 0
+    headers_list = [
+        {"X-API-Key": SAHMK_API_KEY},
+        {"Authorization": f"Bearer {SAHMK_API_KEY}", "X-API-Key": SAHMK_API_KEY},
+    ]
+    last_status = 0
+    for hdrs in headers_list:
+        try:
+            async with session.get(
+                f"{SAHMK_API}{path}",
+                headers=hdrs,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                last_status = resp.status
+                if resp.status == 200:
+                    return await resp.json(content_type=None), 200
+        except Exception:
+            continue
+    return None, last_status
+
+def _extract_sahmk_price(qdata):
+    if not isinstance(qdata, dict):
+        return None
+    q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
+    if isinstance(q, list) and q:
+        q = q[0]
+    if not isinstance(q, dict):
+        return None
+    for k in ("price", "close", "last_price", "current_price", "last", "trade_price"):
+        v = q.get(k)
+        if v is not None:
+            try:
+                fv = float(v)
+                if fv > 0:
+                    return q, fv
+            except Exception:
+                pass
+    return None
 
 async def fetch_us_reverse_split(session, symbol):
     sym = symbol.upper()
@@ -940,7 +985,7 @@ async def get_sa_symbols(session):
         return cached
     if not SAHMK_API_KEY:
         return cached
-    data = await get_json(session, f"{SAHMK_API}/companies/", headers={"X-API-Key": SAHMK_API_KEY}, params={"market": "TASI", "limit": 500})
+    data, _ = await _sahmk_get(session, "/companies/", params={"market": "TASI", "limit": 500})
     rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
@@ -1064,23 +1109,25 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
 async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
     if SAHMK_API_KEY:
-        qdata = await get_json(session, f"{SAHMK_API}/companies/{clean_sym}/", headers={"X-API-Key": SAHMK_API_KEY})
-        if isinstance(qdata, dict):
-            q = qdata.get("data") if isinstance(qdata.get("data"), dict) else qdata
-            last_p = q.get("price") or q.get("close") or q.get("last_price") or q.get("current_price") or q.get("last")
-            if last_p:
-                p = float(last_p)
-                store_live_tick(
-                    "TASI",
-                    clean_sym,
-                    float(q.get("open") or p),
-                    float(q.get("high") or p),
-                    float(q.get("low") or p),
-                    p,
-                    float(q.get("volume") or q.get("traded_volume") or 0),
-                )
+        qdata, status = await _sahmk_get(session, f"/companies/{clean_sym}/")
+        extracted = _extract_sahmk_price(qdata)
+        if extracted:
+            q, p = extracted
+            store_live_tick(
+                "TASI",
+                clean_sym,
+                float(q.get("open") or p),
+                float(q.get("high") or p),
+                float(q.get("low") or p),
+                p,
+                float(q.get("volume") or q.get("traded_volume") or q.get("vol") or 0),
+            )
+        else:
+            log.warning("SAHMK_QUOTE_MISS sym=%s status=%s", clean_sym, status)
     ticks = get_live_ticks_bars("TASI", clean_sym)
-    return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30)) if ticks else {}
+    if ticks:
+        return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
+    return {}
 
 def ema(values, period):
     if len(values) < period:
