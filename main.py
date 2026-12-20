@@ -26,11 +26,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.20 - CLEAN RADAR + REAL SAHMK /quote/{sym}/
+# AI PRO MAX V18.21 - SAHMK 24H KSA QUOTA + PER-SYMBOL RADAR & DASHBOARD
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.20"
+VERSION = "V18.21"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -45,7 +45,13 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
-TASI_BATCH_SIZE = 2
+TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
+
+SAHMK_DAILY_SOFT_CAP = int(os.getenv("SAHMK_DAILY_SOFT_CAP", "90"))
+MAX_SAHMK_CALLS_PER_MIN = int(os.getenv("MAX_SAHMK_CALLS_PER_MIN", "8"))
+SAHMK_SUMMARY_TTL = int(os.getenv("SAHMK_SUMMARY_TTL", "1800"))
+SAHMK_QUOTE_TTL = int(os.getenv("SAHMK_QUOTE_TTL", "1800"))
+
 TD_CACHE_TTL = 1800
 MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "7"))
 DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "750"))
@@ -103,9 +109,11 @@ UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
 TD_CALL_TIMESTAMPS = []
+SAHMK_CALL_TIMESTAMPS = []
 CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
 CRYPTO_VOL_CACHE = {}
 SAHMK_SUMMARY_CACHE = {"ts": 0.0, "quotes": {}, "movers": []}
+SAHMK_QUOTE_CACHE = {}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -122,8 +130,14 @@ MOVE_KEYWORDS = (
     "court", "approval", "court ruling", "merge", "acquisition",
 )
 
+def _ksa_now(now_ts=None):
+    return datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
+
+def _ksa_day_key(now_ts=None):
+    return _ksa_now(now_ts).strftime("%Y-%m-%d")
+
 def _window_0300_key(now_ts=None):
-    dt = datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
+    dt = _ksa_now(now_ts)
     shifted = dt - timedelta(hours=3)
     return shifted.strftime("%Y-%m-%d")
 
@@ -149,6 +163,57 @@ def _record_td_call():
         INSERT INTO td_quota VALUES(?, 1)
         ON CONFLICT(window_key) DO UPDATE SET calls = calls + 1
     """, (w_key,))
+    con.commit()
+    con.close()
+
+def _get_sahmk_day_stats(now_ts=None):
+    dt = _ksa_now(now_ts)
+    day_key = dt.strftime("%Y-%m-%d")
+    hour_key = f"{day_key}-{dt.hour:02d}"
+    con = db()
+    d_row = con.execute("SELECT calls FROM sahmk_quota WHERE day_key=?", (day_key,)).fetchone()
+    h_row = con.execute("SELECT calls FROM sahmk_hourly WHERE hour_key=?", (hour_key,)).fetchone()
+    con.close()
+    return int(d_row[0]) if d_row else 0, int(h_row[0]) if h_row else 0
+
+def _can_call_sahmk(reserve_for_summary=False):
+    if not SAHMK_API_KEY:
+        return False
+    now_ts = time.time()
+    global SAHMK_CALL_TIMESTAMPS
+    SAHMK_CALL_TIMESTAMPS = [t for t in SAHMK_CALL_TIMESTAMPS if now_ts - t < 60.0]
+    if len(SAHMK_CALL_TIMESTAMPS) >= MAX_SAHMK_CALLS_PER_MIN:
+        return False
+
+    dt = _ksa_now(now_ts)
+    day_used, hour_used = _get_sahmk_day_stats(now_ts)
+    if day_used >= SAHMK_DAILY_SOFT_CAP:
+        return False
+
+    remaining_day = SAHMK_DAILY_SOFT_CAP - day_used
+    hours_left = max(1, 24 - dt.hour)
+    hourly_target = max(1, (remaining_day + hours_left - 1) // hours_left)
+    if not reserve_for_summary and remaining_day <= 2:
+        return False
+    if hour_used >= max(hourly_target + 2, 3):
+        return False
+    return True
+
+def _record_sahmk_call():
+    now_ts = time.time()
+    SAHMK_CALL_TIMESTAMPS.append(now_ts)
+    dt = _ksa_now(now_ts)
+    day_key = dt.strftime("%Y-%m-%d")
+    hour_key = f"{day_key}-{dt.hour:02d}"
+    con = db()
+    con.execute("""
+        INSERT INTO sahmk_quota VALUES(?, 1)
+        ON CONFLICT(day_key) DO UPDATE SET calls = calls + 1
+    """, (day_key,))
+    con.execute("""
+        INSERT INTO sahmk_hourly VALUES(?, 1)
+        ON CONFLICT(hour_key) DO UPDATE SET calls = calls + 1
+    """, (hour_key,))
     con.commit()
     con.close()
 
@@ -178,7 +243,7 @@ def get_us_session_label():
     return "متابعة 7/24"
 
 def get_tasi_session_label():
-    now_ksa = datetime.now(timezone.utc) + timedelta(hours=3)
+    now_ksa = _ksa_now()
     if now_ksa.weekday() in (4, 5):
         return "متابعة 5/24"
     mins = now_ksa.hour * 60 + now_ksa.minute
@@ -237,6 +302,16 @@ def db():
     con.execute("""
         CREATE TABLE IF NOT EXISTS td_quota (
             window_key TEXT PRIMARY KEY, calls INTEGER DEFAULT 0
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS sahmk_quota (
+            day_key TEXT PRIMARY KEY, calls INTEGER DEFAULT 0
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS sahmk_hourly (
+            hour_key TEXT PRIMARY KEY, calls INTEGER DEFAULT 0
         )
     """)
     con.execute("""
@@ -620,6 +695,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     tf_ar = TF_AR_NAMES.get(tf, tf)
     price = result["price"]
     symbol = str(item["symbol"])
+    name_str = str(item.get("name") or "").strip()
 
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
@@ -629,7 +705,9 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     draw_smart(draw, (95, 108), f"{market_label(market)}  |  فريم {tf_ar}", 42, accent_main, anchor="lm", use_rtl=True)
 
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
-    draw_smart(draw, (WIDTH - 95, 295), symbol, 74, white, anchor="rm", use_rtl=False)
+    draw_smart(draw, (WIDTH - 95, 285), symbol, 74, white, anchor="rm", use_rtl=False)
+    if name_str and name_str != symbol:
+        draw_smart(draw, (WIDTH - 95, 345), name_str[:36], 36, muted, anchor="rm", use_rtl=True)
     draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=accent_bg, outline=accent_border, width=3)
     draw_smart(draw, (345, 305), "الأكثر ارتفاعا" if is_up else "الأكثر انخفاضا", 44, accent_main, anchor="mm", use_rtl=True)
     draw.rounded_rectangle((620, 255, 1140, 355), radius=22, fill=gold_soft, outline=gold, width=3)
@@ -758,7 +836,8 @@ def create_arabic_radar(market, rows_data):
     W, H = 1600, 380 + max(1, len(rows_to_draw)) * 210
     img = Image.new("RGB", (W, H), "#12172A")
     draw = ImageDraw.Draw(img)
-    draw_smart(draw, (W // 2, 65), "رادار الفريمات - الأكثر ارتفاعا ثم الأكثر انخفاضا", 48, "#F7FAFF", anchor="mm", use_rtl=True)
+    title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "رادار الفريمات - الأكثر ارتفاعا ثم الأكثر انخفاضا"
+    draw_smart(draw, (W // 2, 65), title_txt, 48, "#F7FAFF", anchor="mm", use_rtl=True)
     draw_smart(draw, (W // 2, 128), market_label(market), 38, "#18E082", anchor="mm", use_rtl=True)
 
     for idx, entry in enumerate(rows_to_draw):
@@ -772,15 +851,18 @@ def create_arabic_radar(market, rows_data):
         tag_bg = "#0E3126" if is_up else "#36111C"
 
         sym_str = str(item["symbol"])
-        draw_smart(draw, (1530, row_y - 34), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
-        draw.rounded_rectangle((1265, row_y - 62, 1415, row_y - 6), radius=12, fill=tag_bg, outline=tag_color, width=2)
-        draw_smart(draw, (1340, row_y - 34), tag_text, 28, tag_color, anchor="mm", use_rtl=True)
+        name_str = str(item.get("name") or "").strip()
+        draw_smart(draw, (1530, row_y - 44), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
+        if name_str and name_str != sym_str:
+            draw_smart(draw, (1530, row_y - 4), name_str[:24], 24, "#B2C6DE", anchor="rm", use_rtl=True)
+        draw.rounded_rectangle((1265, row_y - 68, 1415, row_y - 12), radius=12, fill=tag_bg, outline=tag_color, width=2)
+        draw_smart(draw, (1340, row_y - 40), tag_text, 28, tag_color, anchor="mm", use_rtl=True)
 
         if market == "CRYPTO":
             deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
-            draw_smart(draw, (1530, row_y + 28), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1530, row_y + 38), f"حجم: {fmt_exact_integer(best_res.get('volume', 0))} | صفقات: {deals_num}", 27, "#18E082", anchor="rm", use_rtl=True)
         else:
-            draw_smart(draw, (1530, row_y + 28), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1530, row_y + 38), f"سيولة: {liq_num} {currency_ar(market)}", 29, "#18E082", anchor="rm", use_rtl=True)
 
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
@@ -817,9 +899,12 @@ async def get_json(session, url, headers=None, params=None, count_td=False):
     except Exception:
         return None
 
-async def _sahmk_get(session, path, params=None):
+async def _sahmk_get(session, path, params=None, reserve_for_summary=False, force=False):
     if not SAHMK_API_KEY:
         return None, 0
+    if not force and not _can_call_sahmk(reserve_for_summary=reserve_for_summary):
+        return None, 429
+    _record_sahmk_call()
     try:
         async with session.get(
             f"{SAHMK_API}{path}",
@@ -852,11 +937,11 @@ def _extract_sahmk_quote_obj(qdata):
                 pass
     return None
 
-async def refresh_sahmk_summary(session):
+async def refresh_sahmk_summary(session, force=False):
     now_ts = time.time()
-    if SAHMK_SUMMARY_CACHE["quotes"] and (now_ts - SAHMK_SUMMARY_CACHE["ts"]) < 150:
+    if SAHMK_SUMMARY_CACHE["quotes"] and (now_ts - SAHMK_SUMMARY_CACHE["ts"]) < SAHMK_SUMMARY_TTL:
         return SAHMK_SUMMARY_CACHE["quotes"]
-    data, _ = await _sahmk_get(session, "/market/summary/")
+    data, _ = await _sahmk_get(session, "/market/summary/", reserve_for_summary=True, force=force)
     if not isinstance(data, dict):
         return SAHMK_SUMMARY_CACHE["quotes"]
     quotes, movers = {}, []
@@ -868,7 +953,7 @@ async def refresh_sahmk_summary(session):
             p = float(item.get("price") or 0)
             if sym and p > 0:
                 quotes[sym] = item
-                movers.append({"symbol": sym, "name": str(item.get("name") or item.get("name_en") or sym)})
+                movers.append({"symbol": sym, "name": str(item.get("name_ar") or item.get("name") or item.get("name_en") or sym)})
     if quotes:
         SAHMK_SUMMARY_CACHE["ts"] = now_ts
         SAHMK_SUMMARY_CACHE["quotes"] = quotes
@@ -970,8 +1055,12 @@ async def start_webhook_server(http_session):
                 tok, _ = bot_details(market)
                 cnt = len(UNIVERSES_REF.get(market, []))
                 pos = get_cursor(market)
+                extra = ""
+                if market == "TASI":
+                    d_used, h_used = _get_sahmk_day_stats()
+                    extra = f" | SAHMK: {d_used}/{SAHMK_DAILY_SOFT_CAP} (الساعة: {h_used})"
                 asyncio.create_task(
-                    telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}")
+                    telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}{extra}")
                 )
             return web.json_response({"ok": True})
         app.router.add_post(f"/telegram/{m}", _cb)
@@ -1034,7 +1123,7 @@ async def get_sa_symbols(session):
         return cached
     if not SAHMK_API_KEY:
         return cached
-    data, _ = await _sahmk_get(session, "/companies/", params={"market": "TASI", "limit": 500})
+    data, _ = await _sahmk_get(session, "/companies/", params={"market": "TASI", "limit": 500}, reserve_for_summary=True)
     rows = data if isinstance(data, list) else ((data.get("results") or data.get("data") or []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
@@ -1160,31 +1249,39 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
 
 async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip()
+    now_ts = time.time()
     extracted = None
-    if SAHMK_API_KEY:
-        qdata, _ = await _sahmk_get(session, f"/quote/{clean_sym}/")
-        extracted = _extract_sahmk_quote_obj(qdata)
-        if not extracted:
-            sum_quotes = await refresh_sahmk_summary(session)
-            if clean_sym in sum_quotes:
-                extracted = _extract_sahmk_quote_obj(sum_quotes[clean_sym])
 
-        if extracted:
-            q, p = extracted
-            chg = float(q.get("change") or 0.0)
-            prev_p = float(q.get("previous_close") or (p - chg if chg else p))
-            vol = float(q.get("volume") or 0.0)
-            if prev_p > 0 and abs(prev_p - p) > 1e-9:
-                store_live_tick("TASI", clean_sym, prev_p, max(prev_p, p), min(prev_p, p), prev_p, vol * 0.8)
-            store_live_tick(
-                "TASI",
-                clean_sym,
-                float(q.get("open") or prev_p or p),
-                float(q.get("high") or max(prev_p, p)),
-                float(q.get("low") or min(prev_p, p)),
-                p,
-                vol,
-            )
+    cached_q = SAHMK_QUOTE_CACHE.get(clean_sym)
+    if cached_q and (now_ts - cached_q["ts"]) < SAHMK_QUOTE_TTL:
+        extracted = cached_q["extracted"]
+
+    if not extracted and SAHMK_API_KEY:
+        sum_quotes = SAHMK_SUMMARY_CACHE.get("quotes") or {}
+        if clean_sym in sum_quotes:
+            extracted = _extract_sahmk_quote_obj(sum_quotes[clean_sym])
+        if not extracted and _can_call_sahmk(reserve_for_summary=False):
+            qdata, _ = await _sahmk_get(session, f"/quote/{clean_sym}/")
+            extracted = _extract_sahmk_quote_obj(qdata)
+            if extracted:
+                SAHMK_QUOTE_CACHE[clean_sym] = {"ts": now_ts, "extracted": extracted}
+
+    if extracted:
+        q, p = extracted
+        chg = float(q.get("change") or 0.0)
+        prev_p = float(q.get("previous_close") or (p - chg if chg else p))
+        vol = float(q.get("volume") or 0.0)
+        if prev_p > 0 and abs(prev_p - p) > 1e-9:
+            store_live_tick("TASI", clean_sym, prev_p, max(prev_p, p), min(prev_p, p), prev_p, vol * 0.8)
+        store_live_tick(
+            "TASI",
+            clean_sym,
+            float(q.get("open") or prev_p or p),
+            float(q.get("high") or max(prev_p, p)),
+            float(q.get("low") or min(prev_p, p)),
+            p,
+            vol,
+        )
 
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if not ticks:
@@ -1347,17 +1444,30 @@ async def process_market(session, market, symbols):
     set_cursor(market, 0 if end >= len(symbols) else end)
     token, chat = bot_details(market)
     sent = 0
-    if radar_rows:
-        p_rad = await asyncio.to_thread(create_arabic_radar, market, radar_rows)
-        tag0 = "💹" if radar_rows[0]["best"].get("change", 0) >= 0 else "📈"
-        if await telegram_photo(session, token, chat, p_rad, f"{tag0} {radar_rows[0]['item']['symbol']}"):
-            sent += 1
-    if reports:
-        it, tf, res = reports[0]
-        p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
-        tag1 = "💹" if res.get("change", 0) >= 0 else "📈"
-        if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
-            sent += 1
+
+    if market == "TASI":
+        for entry, rep in zip(radar_rows, reports):
+            it, tf, res = rep
+            tag = "💹" if res.get("change", 0) >= 0 else "📈"
+            p_rad = await asyncio.to_thread(create_arabic_radar, market, [entry])
+            if await telegram_photo(session, token, chat, p_rad, f"{tag} {it['symbol']} - رادار"):
+                sent += 1
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
+            if await telegram_photo(session, token, chat, p_dash, f"{tag} {it['symbol']}"):
+                sent += 1
+    else:
+        if radar_rows:
+            p_rad = await asyncio.to_thread(create_arabic_radar, market, radar_rows)
+            tag0 = "💹" if radar_rows[0]["best"].get("change", 0) >= 0 else "📈"
+            if await telegram_photo(session, token, chat, p_rad, f"{tag0} {radar_rows[0]['item']['symbol']}"):
+                sent += 1
+        if reports:
+            it, tf, res = reports[0]
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
+            tag1 = "💹" if res.get("change", 0) >= 0 else "📈"
+            if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
+                sent += 1
+
     log.info("%s scanned %s/%s | sent=%s", market, end, len(symbols), sent)
 
 async def main():
