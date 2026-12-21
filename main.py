@@ -1,5 +1,6 @@
 import os
 import io
+import re
 import sys
 import json
 import time
@@ -27,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.22 - DYNAMIC TARGETS + US NEWS & SPLITS + SAHMK 24H
+# AI PRO MAX V18.23 - LOCAL US NEWS TRANSLATION + CLEAN BANNER
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.22"
+VERSION = "V18.23"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -135,8 +136,97 @@ MOVE_KEYWORDS = (
 US_POS_KEYWORDS = (
     "beats", "beat", "surge", "surges", "rally", "rallies", "upgrade",
     "upgraded", "contract", "partnership", "approval", "approved", "record",
-    "profit", "growth", "buyback", "dividend", "fda", "bullish",
+    "profit", "growth", "buyback", "dividend", "fda", "bullish", "gains", "gain",
 )
+
+US_NEWS_PHRASES = [
+    (r"\bfive-day\b", "5 أيام"),
+    (r"\bfour-day\b", "4 أيام"),
+    (r"\bthree-day\b", "3 أيام"),
+    (r"\btwo-day\b", "يومين"),
+    (r"\bmulti-year\b", "متعدد السنوات"),
+    (r"\ball-time high\b", "قمة تاريخية"),
+    (r"\bfda approval\b", "موافقة FDA"),
+    (r"\bstock buyback\b", "إعادة شراء أسهم"),
+    (r"\bshare buyback\b", "إعادة شراء أسهم"),
+    (r"\bprice target\b", "مستهدف سعري"),
+]
+
+US_NEWS_WORDS = {
+    "gains": "مكاسب",
+    "gain": "مكسب",
+    "surge": "قفزة",
+    "surges": "يقفز",
+    "rally": "صعود",
+    "rallies": "يصعد",
+    "beats": "يتجاوز التوقعات",
+    "beat": "تجاوز التوقعات",
+    "profit": "أرباح",
+    "profits": "أرباح",
+    "growth": "نمو",
+    "upgrade": "ترقية",
+    "upgraded": "تمت ترقيته",
+    "contract": "عقد",
+    "contracts": "عقود",
+    "partnership": "شراكة",
+    "partnerships": "شراكات",
+    "approval": "موافقة",
+    "approved": "تمت الموافقة",
+    "record": "قياسي",
+    "buyback": "إعادة شراء",
+    "dividend": "توزيعات",
+    "bullish": "إيجابي",
+    "launch": "إطلاق",
+    "launches": "يطلق",
+    "expansion": "توسع",
+    "demand": "طلب",
+    "revenue": "إيرادات",
+    "momentum": "زخم",
+    "continues": "يستمر",
+    "continuing": "مستمر",
+    "shares": "الأسهم",
+    "stock": "السهم",
+}
+
+def _clean_headline_text(title: str) -> str:
+    txt = re.sub(r"\s+", " ", str(title or "")).strip()
+    txt = re.sub(r"\s*[-|–—]\s*(Yahoo Finance|Reuters|Bloomberg|MarketWatch|CNBC|Seeking Alpha).*$", "", txt, flags=re.I)
+    return txt.strip()
+
+def translate_us_headline_local(title: str, symbol: str = "") -> str:
+    clean = _clean_headline_text(title)
+    if not clean:
+        return ""
+
+    low = clean.lower()
+    pct_match = re.search(r"(\d+(?:\.\d+)?)\s*%", clean)
+    pct_txt = f" بنسبة {pct_match.group(1)}%" if pct_match else ""
+
+    days_txt = ""
+    for pat, ar_days in US_NEWS_PHRASES[:4]:
+        if re.search(pat, low):
+            days_txt = f" لـ {ar_days}"
+            break
+
+    if any(k in low for k in ("gains", "gain", "surge", "surges", "rally", "rallies")):
+        base = f"صعود{pct_txt}{days_txt}".strip()
+        if any(k in low for k in ("continue", "continuing", "extends", "amid")):
+            base = f"استمرار {base}"
+        return base[:46]
+
+    out = clean
+    for pat, ar_rep in US_NEWS_PHRASES:
+        out = re.sub(pat, ar_rep, out, flags=re.I)
+
+    def _repl_word(m):
+        w = m.group(0).lower()
+        return US_NEWS_WORDS.get(w, m.group(0))
+
+    out = re.sub(r"\b[A-Za-z]+\b", _repl_word, out)
+    out = re.sub(r"\s+", " ", out).strip()
+    if symbol:
+        out = re.sub(rf"\b{re.escape(symbol.upper())}\b", "", out, flags=re.I).strip()
+    return out[:46]
 
 def _ksa_now(now_ts=None):
     return datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
@@ -569,11 +659,13 @@ async def fetch_us_positive_news(session, symbol):
                     pub_date = (node.findtext("pubDate") or "").strip()
                     low = title.lower()
                     if title and any(k in low for k in US_POS_KEYWORDS):
+                        ar_title = translate_us_headline_local(title, sym)
                         picked = {
                             "kind": "pos",
                             "title": title,
+                            "title_ar": ar_title,
                             "date": pub_date[:16],
-                            "text": f"🟢 خبر إيجابي: {title[:62]}",
+                            "text": f"خبر إيجابي: {ar_title}",
                         }
                         break
             if picked:
@@ -828,7 +920,11 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     banner_outline = red_border if is_danger else (green_border if (is_pos_news or result.get("breakout_detected") or hits) else navy_border)
     banner_color = red if is_danger else (green if (is_pos_news or result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
-    draw_smart(draw, (WIDTH // 2, 662), alert_banner, 44, banner_color, anchor="mm", use_rtl=True)
+    if is_pos_news and not is_danger:
+        draw.ellipse((WIDTH - 145, 646, WIDTH - 115, 676), fill=green)
+        draw_smart(draw, (WIDTH - 165, 662), alert_banner[:76], 40, banner_color, anchor="rm", use_rtl=True)
+    else:
+        draw_smart(draw, (WIDTH // 2, 662), alert_banner[:82], 42, banner_color, anchor="mm", use_rtl=True)
 
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
@@ -1426,7 +1522,6 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
     split_info = us_split if market == "US" else None
-    news_info = crypto_news if market == "CRYPTO" else (us_news if market == "US" else None)
     risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg")) else (1 if htf_ok else 2)
     return {
         "price": price,
