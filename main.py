@@ -4,6 +4,7 @@ import sys
 import json
 import time
 import random
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import asyncio
@@ -26,11 +27,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.21 - SAHMK 24H KSA QUOTA + PER-SYMBOL RADAR & DASHBOARD
+# AI PRO MAX V18.22 - DYNAMIC TARGETS + US NEWS & SPLITS + SAHMK 24H
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.21"
+VERSION = "V18.22"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -44,6 +45,7 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 SPLITS_TTL = 30 * 86400
+US_NEWS_TTL = int(os.getenv("US_NEWS_TTL", "1800"))
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
 TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
 
@@ -108,6 +110,7 @@ log = logging.getLogger("AIPROMAX")
 UNIVERSES_REF = {"US": [], "TASI": [], "CRYPTO": []}
 TD_BARS_CACHE = {}
 SPLITS_MEM_CACHE = {}
+US_NEWS_CACHE = {}
 TD_CALL_TIMESTAMPS = []
 SAHMK_CALL_TIMESTAMPS = []
 CRYPTO_NEWS_CACHE = {"ts": 0.0, "items": []}
@@ -128,6 +131,11 @@ NEG_KEYWORDS = (
 MOVE_KEYWORDS = (
     "breaking", "sec", "fed", "etf", "hack", "listing", "unlock", "whale",
     "court", "approval", "court ruling", "merge", "acquisition",
+)
+US_POS_KEYWORDS = (
+    "beats", "beat", "surge", "surges", "rally", "rallies", "upgrade",
+    "upgraded", "contract", "partnership", "approval", "approved", "record",
+    "profit", "growth", "buyback", "dividend", "fda", "bullish",
 )
 
 def _ksa_now(now_ts=None):
@@ -275,9 +283,13 @@ def db():
         CREATE TABLE IF NOT EXISTS targets (
             market TEXT, symbol TEXT, timeframe TEXT, target_no INTEGER,
             target_price REAL, hit INTEGER DEFAULT 0, created REAL,
+            direction TEXT DEFAULT 'UP',
             PRIMARY KEY (market, symbol, timeframe, target_no)
         )
     """)
+    cols = [r[1] for r in con.execute("PRAGMA table_info(targets)").fetchall()]
+    if "direction" not in cols:
+        con.execute("ALTER TABLE targets ADD COLUMN direction TEXT DEFAULT 'UP'")
     con.execute("""
         CREATE TABLE IF NOT EXISTS cursors (
             market TEXT PRIMARY KEY, position INTEGER DEFAULT 0
@@ -432,6 +444,34 @@ def get_targets(market, symbol, tf):
     con.close()
     return rows
 
+def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
+    direction = "UP" if float(change_pct or 0.0) >= 0 else "DOWN"
+    step = (cur_atr * 0.5) if (cur_atr and cur_atr > 0) else (price * 0.01)
+    if step <= 0 or price <= 0:
+        return direction
+
+    con = db()
+    existing_dirs = con.execute(
+        "SELECT DISTINCT direction FROM targets WHERE market=? AND symbol=? AND timeframe=?",
+        (market, symbol, tf),
+    ).fetchall()
+    dirs = {str(r[0] or "UP") for r in existing_dirs}
+
+    if dirs != {direction}:
+        con.execute(
+            "DELETE FROM targets WHERE market=? AND symbol=? AND timeframe=?",
+            (market, symbol, tf),
+        )
+        for n in range(1, 21):
+            target_price = (price + step * n) if direction == "UP" else max(0.0001, price - step * n)
+            con.execute(
+                "INSERT OR REPLACE INTO targets (market, symbol, timeframe, target_no, target_price, hit, created, direction) VALUES(?,?,?,?,?,?,?,?)",
+                (market, symbol, tf, n, target_price, 0, time.time(), direction),
+            )
+        con.commit()
+    con.close()
+    return direction
+
 def get_cached_us_split(symbol):
     sym = symbol.upper()
     if sym in SPLITS_MEM_CACHE:
@@ -461,7 +501,7 @@ def save_us_split(symbol, entry):
     con.close()
 
 # =========================================================
-# CRYPTO VERIFIED NEWS & FALLBACK VOLUME/TRADES
+# CRYPTO & US NEWS + FALLBACK STATS
 # =========================================================
 
 async def fetch_crypto_news_feed(session):
@@ -504,6 +544,45 @@ async def match_crypto_news(session, symbol):
         if any(k in low for k in MOVE_KEYWORDS):
             return {"kind": "move", "text": f"خبر مؤثر محتمل: {title[:64]}"}
     return None
+
+async def fetch_us_positive_news(session, symbol):
+    sym = str(symbol).upper().strip()
+    now_ts = time.time()
+    cached = US_NEWS_CACHE.get(sym)
+    if cached and (now_ts - cached["ts"]) < US_NEWS_TTL:
+        return cached["item"]
+
+    feed_urls = [
+        f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={urllib.parse.quote(sym)}&region=US&lang=en-US",
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(f'{sym} stock news')}&hl=en-US&gl=US&ceid=US:en",
+    ]
+    picked = None
+    for feed_url in feed_urls:
+        try:
+            async with session.get(feed_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status != 200:
+                    continue
+                xml_text = await resp.text()
+                root = ET.fromstring(xml_text)
+                for node in root.findall(".//item")[:12]:
+                    title = (node.findtext("title") or "").strip()
+                    pub_date = (node.findtext("pubDate") or "").strip()
+                    low = title.lower()
+                    if title and any(k in low for k in US_POS_KEYWORDS):
+                        picked = {
+                            "kind": "pos",
+                            "title": title,
+                            "date": pub_date[:16],
+                            "text": f"🟢 خبر إيجابي: {title[:62]}",
+                        }
+                        break
+            if picked:
+                break
+        except Exception:
+            continue
+
+    US_NEWS_CACHE[sym] = {"ts": now_ts, "item": picked}
+    return picked
 
 async def fetch_crypto_fallback_stats(session, symbol):
     base = str(symbol).split("/")[0].split("-")[0].replace("USDT", "").replace("USD", "").strip().upper()
@@ -675,7 +754,8 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
 
-    is_up = result["change"] >= 0
+    direction = result.get("direction", "UP" if result["change"] >= 0 else "DOWN")
+    is_up = direction == "UP"
     score = result["score"]
     strong_liq = result.get("strong_liquidity", False)
     htf_confirmed = result.get("htf_confirmed", False)
@@ -728,8 +808,8 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw.ellipse((cx - 22, 543, cx + 22, 587), fill=d_col, outline="#FFFFFF", width=2)
 
     active_alerts = []
-    news_info = result.get("crypto_news") if market == "CRYPTO" else None
-    if market == "CRYPTO" and news_info:
+    news_info = result.get("crypto_news") if market == "CRYPTO" else (result.get("us_news") if market == "US" else None)
+    if news_info:
         active_alerts.append(news_info["text"])
     if market == "US" and result.get("reverse_split"):
         sp = result["reverse_split"]
@@ -810,7 +890,8 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     draw_smart(draw, (WIDTH // 2, 1930), f"حالة الفريم الأكبر ({htf_name_ar}): {htf_label}", 44, green if htf_confirmed else gold, anchor="mm", use_rtl=True)
 
     panel_box(50, 2030, WIDTH - 50, 3200, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 2087), "الأهداف من 1 إلى 20", 62, gold, anchor="rm", use_rtl=True)
+    targets_title = "الأهداف الصاعدة من 1 إلى 20" if is_up else "الأهداف الهبوطية من 1 إلى 20"
+    draw_smart(draw, (WIDTH - 95, 2087), targets_title, 62, gold, anchor="rm", use_rtl=True)
     targets = get_targets(market, symbol, tf)
     for idx, (number, target_price, hit) in enumerate(targets[:20]):
         col, row = idx // 10, idx % 10
@@ -818,7 +899,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         x1 = x2 - 1090
         y1 = 2155 + row * 98
         draw.rounded_rectangle((x1, y1, x2, y1 + 84), radius=16, fill=green_soft if hit else navy_card, outline=green_border if hit else navy_border, width=2)
-        mark = "تم تحقيق هدف" if hit else "هدف"
+        mark = "تم تحقيق هدف" if hit else ("هدف صاعد" if is_up else "هدف هابط")
         draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, green if hit else white, anchor="rm", use_rtl=True)
 
     draw.line((65, 3225, WIDTH - 65, 3225), fill=navy_border, width=3)
@@ -867,7 +948,7 @@ def create_arabic_radar(market, rows_data):
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
             draw_smart(draw, (1220, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
-            draw_smart(draw, (1220, row_y + 22), f"نسبة التقسيم: {sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1220, row_y + 22), f"{sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
 
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
             cx = 920 - f_idx * 135
@@ -964,7 +1045,10 @@ async def fetch_us_reverse_split(session, symbol):
     sym = symbol.upper()
     cached = get_cached_us_split(sym)
     if cached is not None:
-        return cached
+        entry = dict(cached)
+        if entry.get("ratio") and "➗" not in str(entry["ratio"]):
+            entry["ratio"] = f"➗ {entry['ratio']}"
+        return entry
     if not TWELVEDATA_API_KEY or not _can_call_td():
         return None
     data = await get_json(session, f"{TWELVE_API}/splits", params={"symbol": sym, "apikey": TWELVEDATA_API_KEY}, count_td=True)
@@ -979,7 +1063,7 @@ async def fetch_us_reverse_split(session, symbol):
             ratio_val = 1.0
         if 0 < ratio_val < 1.0:
             inv = int(round(1.0 / ratio_val))
-            found = {"ratio": f"{inv} دمج 1", "date": sdate}
+            found = {"ratio": f"➗ {inv} دمج 1", "date": sdate}
             break
     save_us_split(sym, found or {})
     return found
@@ -1313,7 +1397,7 @@ def vwap(bars):
         return None
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
-def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, crypto_news=None, crypto_stats=None):
+def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, us_news=None, crypto_news=None, crypto_stats=None):
     bars = ensure_min_bars(bars, 30)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
@@ -1336,17 +1420,19 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     vol_ratio = (raw_vol / avg_vol) if (avg_vol > 0 and raw_vol > 0) else 1.0
     liq_val = price * raw_vol if raw_vol > 0 else 0.0
     change_pct = ((price / prev) - 1) * 100 if prev else 0
+    direction = "UP" if change_pct >= 0 else "DOWN"
     support, resistance = min(x["low"] for x in bars[-30:]), max(x["high"] for x in bars[-30:])
     pad = (cur_atr * 0.30) if cur_atr else (price * 0.005)
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
     split_info = us_split if market == "US" else None
-    news_info = crypto_news if market == "CRYPTO" else None
-    risk_lvl = 3 if ((market == "US" and split_info) or (news_info and news_info["kind"] == "neg")) else (1 if htf_ok else 2)
+    news_info = crypto_news if market == "CRYPTO" else (us_news if market == "US" else None)
+    risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg")) else (1 if htf_ok else 2)
     return {
         "price": price,
         "previous": prev,
         "change": change_pct,
+        "direction": direction,
         "atr": cur_atr,
         "vwap": cur_vwap,
         "ema": emas,
@@ -1373,20 +1459,10 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
         "stop_loss": price * (1 - STOP_LOSS_PCT / 100),
         "risk_level": risk_lvl,
         "reverse_split": split_info,
-        "crypto_news": news_info,
+        "us_news": us_news if market == "US" else None,
+        "crypto_news": crypto_news if market == "CRYPTO" else None,
         "score": min(100, max(20, int(55 + change_pct * 2 + (15 if htf_ok else 0)))),
     }
-
-def create_targets(market, symbol, tf, price, cur_atr):
-    step = (cur_atr * 0.5) if (cur_atr and cur_atr > 0) else (price * 0.01)
-    if step <= 0:
-        return
-    con = db()
-    if con.execute("SELECT COUNT(*) FROM targets WHERE market=? AND symbol=? AND timeframe=?", (market, symbol, tf)).fetchone()[0] == 0:
-        for n in range(1, 21):
-            con.execute("INSERT OR IGNORE INTO targets VALUES(?,?,?,?,?,?,?)", (market, symbol, tf, n, price + step * n, 0, time.time()))
-        con.commit()
-    con.close()
 
 async def process_market(session, market, symbols):
     if not symbols:
@@ -1406,6 +1482,7 @@ async def process_market(session, market, symbols):
         for item in batch:
             tfs = batch_bars.get(item["symbol"], {})
             us_split = await fetch_us_reverse_split(session, item["symbol"]) if market == "US" else None
+            us_news = await fetch_us_positive_news(session, item["symbol"]) if market == "US" else None
             crypto_news = await match_crypto_news(session, item["symbol"]) if market == "CRYPTO" else None
             crypto_stats = await fetch_crypto_fallback_stats(session, item["symbol"]) if market == "CRYPTO" else None
             tf_res, best = {}, None
@@ -1413,12 +1490,12 @@ async def process_market(session, market, symbols):
                 if tfs.get(tf):
                     res = analyze(
                         tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]),
-                        us_split=us_split, crypto_news=crypto_news, crypto_stats=crypto_stats,
+                        us_split=us_split, us_news=us_news, crypto_news=crypto_news, crypto_stats=crypto_stats,
                     )
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
                     tf_res[tf] = res
-                    create_targets(market, item["symbol"], tf, res["price"], res["atr"])
+                    sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
@@ -1433,7 +1510,7 @@ async def process_market(session, market, symbols):
                 if tfs.get(tf):
                     res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]))
                     tf_res[tf] = res
-                    create_targets(market, item["symbol"], tf, res["price"], res["atr"])
+                    sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
