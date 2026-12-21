@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.23 - LOCAL US NEWS TRANSLATION + CLEAN BANNER
+# AI PRO MAX V18.24 - AUTO HIT TARGETS + LOCAL US NEWS + DYNAMIC TARGETS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.23"
+VERSION = "V18.24"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -562,6 +562,34 @@ def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
     con.close()
     return direction
 
+def evaluate_targets_hits(market, symbol, tf, price, direction):
+    if price is None or float(price) <= 0:
+        return []
+    p = float(price)
+    con = db()
+    rows = con.execute(
+        "SELECT target_no, target_price, hit FROM targets WHERE market=? AND symbol=? AND timeframe=? ORDER BY target_no",
+        (market, symbol, tf),
+    ).fetchall()
+    hits = []
+    updated = False
+    for target_no, target_price, hit in rows:
+        tp = float(target_price or 0.0)
+        reached = (p >= tp) if direction == "UP" else (p <= tp)
+        if reached and not int(hit or 0):
+            con.execute(
+                "UPDATE targets SET hit=1 WHERE market=? AND symbol=? AND timeframe=? AND target_no=?",
+                (market, symbol, tf, target_no),
+            )
+            hits.append((int(target_no), tp))
+            updated = True
+        elif int(hit or 0):
+            hits.append((int(target_no), tp))
+    if updated:
+        con.commit()
+    con.close()
+    return hits
+
 def get_cached_us_split(symbol):
     sym = symbol.upper()
     if sym in SPLITS_MEM_CACHE:
@@ -911,7 +939,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     if result.get("breakout_detected"):
         active_alerts.append(result["breakout_label_ar"])
     if hits:
-        active_alerts.append("تحقق هدف " + "، ".join(f"{n}" for n, _ in hits))
+        active_alerts.append("تحقق هدف " + "، ".join(f"{n:02d}" for n, _ in hits[:5]))
 
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])} {currency_ar(market)}"
     is_danger = (market == "US" and bool(result.get("reverse_split"))) or (news_info and news_info["kind"] == "neg")
@@ -1590,7 +1618,8 @@ async def process_market(session, market, symbols):
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
                     tf_res[tf] = res
-                    sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
+                    direction = sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
+                    res["hits"] = evaluate_targets_hits(market, item["symbol"], tf, res["price"], direction)
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
@@ -1605,7 +1634,8 @@ async def process_market(session, market, symbols):
                 if tfs.get(tf):
                     res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]))
                     tf_res[tf] = res
-                    sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
+                    direction = sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
+                    res["hits"] = evaluate_targets_hits(market, item["symbol"], tf, res["price"], direction)
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
@@ -1624,7 +1654,7 @@ async def process_market(session, market, symbols):
             p_rad = await asyncio.to_thread(create_arabic_radar, market, [entry])
             if await telegram_photo(session, token, chat, p_rad, f"{tag} {it['symbol']} - رادار"):
                 sent += 1
-            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []))
             if await telegram_photo(session, token, chat, p_dash, f"{tag} {it['symbol']}"):
                 sent += 1
     else:
@@ -1635,7 +1665,7 @@ async def process_market(session, market, symbols):
                 sent += 1
         if reports:
             it, tf, res = reports[0]
-            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, [])
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []))
             tag1 = "💹" if res.get("change", 0) >= 0 else "📈"
             if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
                 sent += 1
