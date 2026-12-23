@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.26 - DIRECTION-AWARE TARGET COLORS + RESET
+# AI PRO MAX V18.27 - CLEAN HEADER + LIQUIDITY RIGHT + SPLITS & NEWS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.26"
+VERSION = "V18.27"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -52,10 +52,10 @@ TASI_BATCH_SIZE = int(os.getenv("TASI_BATCH_SIZE", "2"))
 
 SAHMK_DAILY_SOFT_CAP = int(os.getenv("SAHMK_DAILY_SOFT_CAP", "90"))
 MAX_SAHMK_CALLS_PER_MIN = int(os.getenv("MAX_SAHMK_CALLS_PER_MIN", "8"))
-SAHMK_SUMMARY_TTL = int(os.getenv("SAHMK_SUMMARY_TTL", "1800"))
-SAHMK_QUOTE_TTL = int(os.getenv("SAHMK_QUOTE_TTL", "1800"))
+SAHMK_SUMMARY_TTL = int(os.getenv("SAHMK_SUMMARY_TTL", "120"))
+SAHMK_QUOTE_TTL = int(os.getenv("SAHMK_QUOTE_TTL", "120"))
 
-TD_CACHE_TTL = 1800
+TD_CACHE_TTL = int(os.getenv("TD_CACHE_TTL", "300"))
 MAX_TD_CALLS_PER_MIN = int(os.getenv("MAX_TD_CALLS_PER_MIN", "7"))
 DAILY_TD_SOFT_CAP = int(os.getenv("DAILY_TD_SOFT_CAP", "750"))
 CRYPTO_NEWS_TTL = int(os.getenv("CRYPTO_NEWS_TTL", "900"))
@@ -137,6 +137,11 @@ US_POS_KEYWORDS = (
     "beats", "beat", "surge", "surges", "rally", "rallies", "upgrade",
     "upgraded", "contract", "partnership", "approval", "approved", "record",
     "profit", "growth", "buyback", "dividend", "fda", "bullish", "gains", "gain",
+)
+US_NEG_KEYWORDS = (
+    "miss", "misses", "missed", "plunge", "plunges", "drop", "drops", "fall", "falls",
+    "downgrade", "downgraded", "lawsuit", "sec", "investigation", "recall", "warning",
+    "loss", "losses", "cut", "cuts", "bankruptcy", "dilution", "offering", "bearish",
 )
 
 US_NEWS_PHRASES = [
@@ -230,9 +235,6 @@ def translate_us_headline_local(title: str, symbol: str = "") -> str:
 
 def _ksa_now(now_ts=None):
     return datetime.fromtimestamp(now_ts or time.time(), tz=timezone(timedelta(hours=3)))
-
-def _ksa_day_key(now_ts=None):
-    return _ksa_now(now_ts).strftime("%Y-%m-%d")
 
 def _window_0300_key(now_ts=None):
     dt = _ksa_now(now_ts)
@@ -672,14 +674,14 @@ async def match_crypto_news(session, symbol):
             continue
         title = it["title"]
         if any(k in low for k in NEG_KEYWORDS):
-            return {"kind": "neg", "text": f"تحذير: {title[:68]}"}
+            return {"kind": "neg", "text": f"🔴 خبر سلبي: {title[:64]}"}
         if any(k in low for k in POS_KEYWORDS):
-            return {"kind": "pos", "text": f"خبر إيجابي موثق: {title[:64]}"}
+            return {"kind": "pos", "text": f"🟢 خبر إيجابي: {title[:64]}"}
         if any(k in low for k in MOVE_KEYWORDS):
-            return {"kind": "move", "text": f"خبر مؤثر محتمل: {title[:64]}"}
+            return {"kind": "move", "text": f"خبر مؤثر: {title[:64]}"}
     return None
 
-async def fetch_us_positive_news(session, symbol):
+async def fetch_us_news(session, symbol):
     sym = str(symbol).upper().strip()
     now_ts = time.time()
     cached = US_NEWS_CACHE.get(sym)
@@ -702,14 +704,26 @@ async def fetch_us_positive_news(session, symbol):
                     title = (node.findtext("title") or "").strip()
                     pub_date = (node.findtext("pubDate") or "").strip()
                     low = title.lower()
-                    if title and any(k in low for k in US_POS_KEYWORDS):
+                    if not title:
+                        continue
+                    if any(k in low for k in US_NEG_KEYWORDS):
+                        ar_title = translate_us_headline_local(title, sym)
+                        picked = {
+                            "kind": "neg",
+                            "title": title,
+                            "title_ar": ar_title,
+                            "date": pub_date[:16],
+                            "text": f"🔴 خبر سلبي: {ar_title}",
+                        }
+                        break
+                    if any(k in low for k in US_POS_KEYWORDS):
                         ar_title = translate_us_headline_local(title, sym)
                         picked = {
                             "kind": "pos",
                             "title": title,
                             "title_ar": ar_title,
                             "date": pub_date[:16],
-                            "text": f"خبر إيجابي: {ar_title}",
+                            "text": f"🟢 خبر إيجابي: {ar_title}",
                         }
                         break
             if picked:
@@ -886,7 +900,7 @@ def money_ar(value, market):
 # DASHBOARD & RADAR
 # =========================================================
 
-def create_arabic_dashboard(market, item, tf, result, hits):
+def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
 
@@ -916,9 +930,21 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
 
+    # Header: timeframes in place of radar title
     panel_box(50, 30, WIDTH - 50, 185, fill=navy_header, outline=accent_border, width=4)
-    draw_smart(draw, (WIDTH - 95, 108), "رادار الذكاء الاصطناعي المتقدم", 64, white, anchor="rm", use_rtl=True)
-    draw_smart(draw, (95, 108), f"{market_label(market)}  |  فريم {tf_ar}", 42, accent_main, anchor="lm", use_rtl=True)
+    tf_map = tf_results or {}
+    for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
+        bx2 = (WIDTH - 95) - f_idx * 195
+        bx1 = bx2 - 175
+        r_obj = tf_map.get(tf_name)
+        tf_up = (r_obj.get("change", 0) >= 0) if r_obj else is_up
+        is_active = (tf_name == tf)
+        pill_bg = (green_soft if tf_up else red_soft) if is_active else navy_card
+        pill_out = (green_border if tf_up else red_border) if is_active else navy_border
+        pill_txt = (green if tf_up else red) if is_active else muted
+        draw.rounded_rectangle((bx1, 66, bx2, 148), radius=18, fill=pill_bg, outline=pill_out, width=3 if is_active else 2)
+        draw_smart(draw, ((bx1 + bx2) // 2, 108), TF_AR_SHORT.get(tf_name, tf_name), 40, pill_txt, anchor="mm", use_rtl=True)
+    draw_smart(draw, (95, 108), f"{market_label(market)}  |  {tf_ar}", 40, accent_main, anchor="lm", use_rtl=True)
 
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
     draw_smart(draw, (WIDTH - 95, 285), symbol, 74, white, anchor="rm", use_rtl=False)
@@ -929,7 +955,15 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     draw.rounded_rectangle((620, 255, 1140, 355), radius=22, fill=gold_soft, outline=gold, width=3)
     draw_smart(draw, (880, 305), f"أولوية السهم: {score} من 100", 44, gold, anchor="mm", use_rtl=True)
 
-    draw_smart(draw, (WIDTH // 2, 465), f"{fmt_num(price)} {currency_ar(market)}", 104, accent_main, anchor="mm", use_rtl=True)
+    # Price + liquidity right beside price
+    draw_smart(draw, (WIDTH // 2 + 120, 465), f"{fmt_num(price)} {currency_ar(market)}", 96, accent_main, anchor="mm", use_rtl=True)
+    liq_right_txt = (
+        f"الحجم: {fmt_exact_integer(result['volume'])}"
+        if market == "CRYPTO"
+        else f"السيولة: {fmt_exact_integer(result['liquidity_value'])} {currency_ar(market)}"
+    )
+    draw.rounded_rectangle((WIDTH - 760, 412, WIDTH - 95, 518), radius=20, fill=navy_card, outline=accent_border, width=2)
+    draw_smart(draw, (WIDTH - 125, 465), liq_right_txt, 38, green if strong_liq else white, anchor="rm", use_rtl=True)
 
     risk_txt = "مخاطرة منخفضة" if risk_level == 1 else ("مخاطرة متوسطة" if risk_level == 2 else "مخاطرة عالية")
     risk_txt_color = green if risk_level == 1 else (gold if risk_level == 2 else red)
@@ -944,14 +978,15 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw.ellipse((cx - 22, 543, cx + 22, 587), fill=d_col, outline="#FFFFFF", width=2)
 
     active_alerts = []
+    if market == "US" and result.get("reverse_split"):
+        sp = result["reverse_split"]
+        sp_date = sp.get("date", "")
+        active_alerts.append(f"تقسيم عكسي: {sp.get('ratio', '')}" + (f" ({sp_date})" if sp_date else ""))
     news_info = result.get("crypto_news") if market == "CRYPTO" else (result.get("us_news") if market == "US" else None)
     if news_info:
         active_alerts.append(news_info["text"])
-    if market == "US" and result.get("reverse_split"):
-        sp = result["reverse_split"]
-        active_alerts.append(f"تقسيم عكسي: {sp.get('ratio', '')} | {sp.get('date', '')}")
     if result.get("accumulation"):
-        active_alerts.append("رصد تجميع سعري")
+        active_alerts.append("تجميع سعري")
     if result.get("breakout_detected"):
         active_alerts.append(result["breakout_label_ar"])
     if hits:
@@ -967,34 +1002,30 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     banner_outline = red_border if is_danger else (hit_border if (is_pos_news or result.get("breakout_detected") or hits) else navy_border)
     banner_color = red if is_danger else (hit_text_color if (is_pos_news or result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
-    if is_pos_news and not is_danger:
-        draw.ellipse((WIDTH - 145, 646, WIDTH - 115, 676), fill=green)
-        draw_smart(draw, (WIDTH - 165, 662), alert_banner[:76], 40, banner_color, anchor="rm", use_rtl=True)
-    else:
-        draw_smart(draw, (WIDTH // 2, 662), alert_banner[:82], 42, banner_color, anchor="mm", use_rtl=True)
+    draw_smart(draw, (WIDTH // 2, 662), alert_banner[:86], 40, banner_color, anchor="mm", use_rtl=True)
 
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
 
     panel_box(50, 835, WIDTH - 50, 1390, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 890), "رصد حجم التداول والسيولة بالأرقام والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
+    draw_smart(draw, (WIDTH - 95, 890), "حجم التداول والسيولة والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
 
     if market == "CRYPTO":
         metrics = [
-            ("الحجم (رقمي)", fmt_exact_integer(result["volume"]), green if strong_liq else white),
-            ("الصفقات (رقمي)", fmt_exact_integer(result.get("deals_count", 0)), white),
-            ("متوسط حجم التداول (رقمي)", fmt_exact_integer(result["avg_volume"]), white),
-            ("حالة التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
-            ("رصد الأخبار", news_info["kind"].upper() if news_info else "لا يوجد خبر موثق", green if is_pos_news else (red if is_danger else muted)),
+            ("الحجم", fmt_exact_integer(result["volume"]), green if strong_liq else white),
+            ("الصفقات", fmt_exact_integer(result.get("deals_count", 0)), white),
+            ("متوسط الحجم", fmt_exact_integer(result["avg_volume"]), white),
+            ("التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
+            ("الأخبار", news_info["text"] if news_info else "لا يوجد خبر", green if is_pos_news else (red if is_danger else muted)),
             ("متوسط السيولة السعري", f"{fmt_num(result['vwap'])} {currency_ar(market)}" if result["vwap"] is not None else "غير متاح", white),
         ]
     else:
         metrics = [
-            ("حجم التداول الفعلي (رقمي)", fmt_exact_integer(result["volume"]), green if strong_liq else white),
-            ("قيمة السيولة المتدفقة (رقمي)", f"{fmt_exact_integer(result['liquidity_value'])} {currency_ar(market)}", green if strong_liq else white),
-            ("متوسط حجم التداول (رقمي)", fmt_exact_integer(result["avg_volume"]), white),
-            ("حالة التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
-            ("رصد الاختراقات", result["breakout_label_ar"] if result["breakout_detected"] else "لا يوجد اختراق حالي", green if result["breakout_detected"] else muted),
+            ("حجم التداول", fmt_exact_integer(result["volume"]), green if strong_liq else white),
+            ("السيولة المتدفقة", f"{fmt_exact_integer(result['liquidity_value'])} {currency_ar(market)}", green if strong_liq else white),
+            ("متوسط الحجم", fmt_exact_integer(result["avg_volume"]), white),
+            ("التجميع السعري", "تجميع نشط" if result["accumulation"] else "حركة طبيعية", green if result["accumulation"] else muted),
+            ("الاختراقات", result["breakout_label_ar"] if result["breakout_detected"] else "لا يوجد اختراق", green if result["breakout_detected"] else muted),
             ("متوسط السيولة السعري", f"{fmt_num(result['vwap'])} {currency_ar(market)}" if result["vwap"] is not None else "غير متاح", white),
         ]
     for idx, (label, val_str, val_color) in enumerate(metrics):
@@ -1004,7 +1035,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         box_y1 = 945 + row * 210
         draw.rounded_rectangle((box_x1, box_y1, box_x2, box_y1 + 185), radius=22, fill=navy_card, outline=navy_border, width=2)
         draw_smart(draw, (box_x2 - 24, box_y1 + 42), label, 40, muted, anchor="rm", use_rtl=True)
-        draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str), 42, val_color, anchor="mm", use_rtl=True)
+        draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str)[:36], 38, val_color, anchor="mm", use_rtl=True)
 
     panel_box(50, 1410, WIDTH - 50, 2010, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 1463), "تأكيد الدخول ووقف الخسارة ومناطق العرض والطلب", 56, gold, anchor="rm", use_rtl=True)
@@ -1050,7 +1081,7 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, txt_color, anchor="rm", use_rtl=True)
 
     draw.line((65, 3225, WIDTH - 65, 3225), fill=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 3280), "تحليل فني آلي بالذكاء الاصطناعي", 46, accent_main, anchor="rm", use_rtl=True)
+    draw_smart(draw, (WIDTH - 95, 3280), f"{APP} {VERSION}", 46, accent_main, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 3280), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 44, muted, anchor="lm", use_rtl=False)
 
     out = io.BytesIO()
@@ -1064,7 +1095,7 @@ def create_arabic_radar(market, rows_data):
     W, H = 1600, 380 + max(1, len(rows_to_draw)) * 210
     img = Image.new("RGB", (W, H), "#12172A")
     draw = ImageDraw.Draw(img)
-    title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "رادار الفريمات - الأكثر ارتفاعا ثم الأكثر انخفاضا"
+    title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "الأكثر ارتفاعا ثم الأكثر انخفاضا"
     draw_smart(draw, (W // 2, 65), title_txt, 48, "#F7FAFF", anchor="mm", use_rtl=True)
     draw_smart(draw, (W // 2, 128), market_label(market), 38, "#18E082", anchor="mm", use_rtl=True)
 
@@ -1094,8 +1125,8 @@ def create_arabic_radar(market, rows_data):
 
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
-            draw_smart(draw, (1220, row_y - 16), f"تقسيم عكسي ({sp.get('date', '')})", 26, "#FF4D64", anchor="rm", use_rtl=True)
-            draw_smart(draw, (1220, row_y + 22), f"{sp.get('ratio', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1220, row_y - 16), f"تقسيم عكسي: {sp.get('ratio', '')}", 26, "#FF4D64", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1220, row_y + 22), f"تاريخ: {sp.get('date', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
 
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
             cx = 920 - f_idx * 135
@@ -1575,7 +1606,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
     split_info = us_split if market == "US" else None
-    risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg")) else (1 if htf_ok else 2)
+    risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg") or (us_news and us_news["kind"] == "neg")) else (1 if htf_ok else 2)
     return {
         "price": price,
         "high": last_high,
@@ -1632,7 +1663,7 @@ async def process_market(session, market, symbols):
         for item in batch:
             tfs = batch_bars.get(item["symbol"], {})
             us_split = await fetch_us_reverse_split(session, item["symbol"]) if market == "US" else None
-            us_news = await fetch_us_positive_news(session, item["symbol"]) if market == "US" else None
+            us_news = await fetch_us_news(session, item["symbol"]) if market == "US" else None
             crypto_news = await match_crypto_news(session, item["symbol"]) if market == "CRYPTO" else None
             crypto_stats = await fetch_crypto_fallback_stats(session, item["symbol"]) if market == "CRYPTO" else None
             tf_res, best = {}, None
@@ -1650,7 +1681,7 @@ async def process_market(session, market, symbols):
                         market, item["symbol"], tf, res["price"], direction,
                         high=res.get("high"), low=res.get("low"),
                     )
-                    cand = (item, tf, res)
+                    cand = (item, tf, res, tf_res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
             if best:
@@ -1669,7 +1700,7 @@ async def process_market(session, market, symbols):
                         market, item["symbol"], tf, res["price"], direction,
                         high=res.get("high"), low=res.get("low"),
                     )
-                    cand = (item, tf, res)
+                    cand = (item, tf, res, tf_res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
             if best:
@@ -1682,12 +1713,12 @@ async def process_market(session, market, symbols):
 
     if market == "TASI":
         for entry, rep in zip(radar_rows, reports):
-            it, tf, res = rep
+            it, tf, res, tf_res = rep
             tag = "💹" if res.get("change", 0) >= 0 else "📈"
             p_rad = await asyncio.to_thread(create_arabic_radar, market, [entry])
             if await telegram_photo(session, token, chat, p_rad, f"{tag} {it['symbol']} - رادار"):
                 sent += 1
-            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []))
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []), tf_res)
             if await telegram_photo(session, token, chat, p_dash, f"{tag} {it['symbol']}"):
                 sent += 1
     else:
@@ -1697,8 +1728,8 @@ async def process_market(session, market, symbols):
             if await telegram_photo(session, token, chat, p_rad, f"{tag0} {radar_rows[0]['item']['symbol']}"):
                 sent += 1
         if reports:
-            it, tf, res = reports[0]
-            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []))
+            it, tf, res, tf_res = reports[0]
+            p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []), tf_res)
             tag1 = "💹" if res.get("change", 0) >= 0 else "📈"
             if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
                 sent += 1
