@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.24 - AUTO HIT TARGETS + LOCAL US NEWS + DYNAMIC TARGETS
+# AI PRO MAX V18.25 - EXACT LIVE TARGET HITS + LOCAL US NEWS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.24"
+VERSION = "V18.25"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -562,10 +562,14 @@ def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
     con.close()
     return direction
 
-def evaluate_targets_hits(market, symbol, tf, price, direction):
+def evaluate_targets_hits(market, symbol, tf, price, direction, high=None, low=None):
     if price is None or float(price) <= 0:
         return []
     p = float(price)
+    h_val = float(high) if high is not None and float(high) > 0 else p
+    l_val = float(low) if low is not None and float(low) > 0 else p
+    eps = max(1e-9, p * 1e-6)
+
     con = db()
     rows = con.execute(
         "SELECT target_no, target_price, hit FROM targets WHERE market=? AND symbol=? AND timeframe=? ORDER BY target_no",
@@ -575,7 +579,7 @@ def evaluate_targets_hits(market, symbol, tf, price, direction):
     updated = False
     for target_no, target_price, hit in rows:
         tp = float(target_price or 0.0)
-        reached = (p >= tp) if direction == "UP" else (p <= tp)
+        reached = (max(p, h_val) + eps >= tp) if direction == "UP" else (min(p, l_val) - eps <= tp)
         if reached and not int(hit or 0):
             con.execute(
                 "UPDATE targets SET hit=1 WHERE market=? AND symbol=? AND timeframe=? AND target_no=?",
@@ -1526,6 +1530,8 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
     price, prev = closes[-1], closes[-2]
+    last_high = max(x["high"] for x in bars[-3:])
+    last_low = min(x["low"] for x in bars[-3:])
     cur_atr = atr(bars)
     cur_vwap = vwap(bars)
     emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
@@ -1553,6 +1559,8 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg")) else (1 if htf_ok else 2)
     return {
         "price": price,
+        "high": last_high,
+        "low": last_low,
         "previous": prev,
         "change": change_pct,
         "direction": direction,
@@ -1619,7 +1627,10 @@ async def process_market(session, market, symbols):
                         continue
                     tf_res[tf] = res
                     direction = sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
-                    res["hits"] = evaluate_targets_hits(market, item["symbol"], tf, res["price"], direction)
+                    res["hits"] = evaluate_targets_hits(
+                        market, item["symbol"], tf, res["price"], direction,
+                        high=res.get("high"), low=res.get("low"),
+                    )
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
@@ -1635,7 +1646,10 @@ async def process_market(session, market, symbols):
                     res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]))
                     tf_res[tf] = res
                     direction = sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["change"])
-                    res["hits"] = evaluate_targets_hits(market, item["symbol"], tf, res["price"], direction)
+                    res["hits"] = evaluate_targets_hits(
+                        market, item["symbol"], tf, res["price"], direction,
+                        high=res.get("high"), low=res.get("low"),
+                    )
                     cand = (item, tf, res)
                     if best is None or res["liquidity_value"] > best[2]["liquidity_value"]:
                         best = cand
