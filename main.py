@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.25 - EXACT LIVE TARGET HITS + LOCAL US NEWS
+# AI PRO MAX V18.26 - DIRECTION-AWARE TARGET COLORS + RESET
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.25"
+VERSION = "V18.26"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -541,13 +541,25 @@ def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
         return direction
 
     con = db()
-    existing_dirs = con.execute(
-        "SELECT DISTINCT direction FROM targets WHERE market=? AND symbol=? AND timeframe=?",
+    rows = con.execute(
+        "SELECT direction, target_price, hit FROM targets WHERE market=? AND symbol=? AND timeframe=?",
         (market, symbol, tf),
     ).fetchall()
-    dirs = {str(r[0] or "UP") for r in existing_dirs}
+    dirs = {str(r[0] or "UP") for r in rows}
 
-    if dirs != {direction}:
+    needs_reset = (not rows) or (dirs != {direction})
+    if not needs_reset:
+        for d_old, tp_old, h_old in rows:
+            if int(h_old or 0):
+                tp_val = float(tp_old or 0.0)
+                if direction == "UP" and price < tp_val * 0.995:
+                    needs_reset = True
+                    break
+                if direction == "DOWN" and price > tp_val * 1.005:
+                    needs_reset = True
+                    break
+
+    if needs_reset:
         con.execute(
             "DELETE FROM targets WHERE market=? AND symbol=? AND timeframe=?",
             (market, symbol, tf),
@@ -948,9 +960,12 @@ def create_arabic_dashboard(market, item, tf, result, hits):
     alert_banner = "  |  ".join(active_alerts[:2]) if active_alerts else f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])} {currency_ar(market)}"
     is_danger = (market == "US" and bool(result.get("reverse_split"))) or (news_info and news_info["kind"] == "neg")
     is_pos_news = bool(news_info and news_info["kind"] == "pos")
-    banner_bg = red_soft if is_danger else (green_soft if (is_pos_news or result.get("breakout_detected") or hits) else navy_card)
-    banner_outline = red_border if is_danger else (green_border if (is_pos_news or result.get("breakout_detected") or hits) else navy_border)
-    banner_color = red if is_danger else (green if (is_pos_news or result.get("breakout_detected") or hits) else gold)
+    hit_bg = green_soft if is_up else red_soft
+    hit_border = green_border if is_up else red_border
+    hit_text_color = green if is_up else red
+    banner_bg = red_soft if is_danger else (hit_bg if (is_pos_news or result.get("breakout_detected") or hits) else navy_card)
+    banner_outline = red_border if is_danger else (hit_border if (is_pos_news or result.get("breakout_detected") or hits) else navy_border)
+    banner_color = red if is_danger else (hit_text_color if (is_pos_news or result.get("breakout_detected") or hits) else gold)
     draw.rounded_rectangle((95, 620, WIDTH - 95, 705), radius=18, fill=banner_bg, outline=banner_outline, width=2)
     if is_pos_news and not is_danger:
         draw.ellipse((WIDTH - 145, 646, WIDTH - 115, 676), fill=green)
@@ -1026,9 +1041,13 @@ def create_arabic_dashboard(market, item, tf, result, hits):
         x2 = (WIDTH - 95) - col * 1120
         x1 = x2 - 1090
         y1 = 2155 + row * 98
-        draw.rounded_rectangle((x1, y1, x2, y1 + 84), radius=16, fill=green_soft if hit else navy_card, outline=green_border if hit else navy_border, width=2)
-        mark = "تم تحقيق هدف" if hit else ("هدف صاعد" if is_up else "هدف هابط")
-        draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, green if hit else white, anchor="rm", use_rtl=True)
+        is_hit = bool(hit)
+        box_bg = hit_bg if is_hit else navy_card
+        box_outline = hit_border if is_hit else navy_border
+        txt_color = hit_text_color if is_hit else white
+        draw.rounded_rectangle((x1, y1, x2, y1 + 84), radius=16, fill=box_bg, outline=box_outline, width=2)
+        mark = "تم تحقيق هدف" if is_hit else ("هدف صاعد" if is_up else "هدف هابط")
+        draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, txt_color, anchor="rm", use_rtl=True)
 
     draw.line((65, 3225, WIDTH - 65, 3225), fill=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 3280), "تحليل فني آلي بالذكاء الاصطناعي", 46, accent_main, anchor="rm", use_rtl=True)
