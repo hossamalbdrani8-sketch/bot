@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.27 - CLEAN HEADER + LIQUIDITY RIGHT + SPLITS & NEWS
+# AI PRO MAX V18.28 - TASI 10% RULES + OPEN US/CRYPTO + 30 BARS + USDT/USD
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.27"
+VERSION = "V18.28"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -45,6 +45,7 @@ TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
 US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
+BARS_DEPTH = 30
 SPLITS_TTL = 30 * 86400
 US_NEWS_TTL = int(os.getenv("US_NEWS_TTL", "1800"))
 SCAN_SECONDS = int(os.getenv("SCAN_SECONDS", "180"))
@@ -192,6 +193,57 @@ US_NEWS_WORDS = {
     "shares": "الأسهم",
     "stock": "السهم",
 }
+
+def classify_market_move(market: str, change_pct: float):
+    pct = float(change_pct or 0.0)
+    if market == "TASI":
+        if pct >= 9.7:
+            return {"badge": "الحد الأعلى +10%", "radar_tag": "نسبة +10%", "direction": "UP", "tone": "UP"}
+        if pct >= 7.0:
+            return {"badge": f"قرب النسبة +{pct:.1f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+        if pct <= -9.7:
+            return {"badge": "الحد الأدنى -10%", "radar_tag": "نسبة -10%", "direction": "DOWN", "tone": "DOWN"}
+        if pct <= -7.0:
+            return {"badge": f"قرب -10% ({pct:.1f}%)", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+        if pct > 0.25:
+            return {"badge": f"صاعد +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+        if pct < -0.25:
+            return {"badge": f"هابط {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+        return {"badge": "متوازن ضمن 10%", "radar_tag": "متوازن", "direction": "UP" if pct >= 0 else "DOWN", "tone": "NEUTRAL"}
+
+    if market == "US":
+        if pct >= 100.0:
+            return {"badge": f"انفجار +{pct:.0f}%", "radar_tag": f"+{pct:.0f}%", "direction": "UP", "tone": "UP"}
+        if pct >= 15.0:
+            return {"badge": f"ارتفاع حاد +{pct:.1f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+        if pct >= 3.0:
+            return {"badge": f"صعود +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+        if pct <= -50.0:
+            return {"badge": f"انهيار {pct:.0f}%", "radar_tag": f"{pct:.0f}%", "direction": "DOWN", "tone": "DOWN"}
+        if pct <= -15.0:
+            return {"badge": f"هبوط حاد {pct:.1f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+        if pct <= -3.0:
+            return {"badge": f"تراجع {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+        if pct >= 0:
+            return {"badge": f"إيجابي +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+        return {"badge": f"سلبي {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+
+    # CRYPTO (open percentage)
+    if pct >= 100.0:
+        return {"badge": f"اندفاع +{pct:.0f}%", "radar_tag": f"+{pct:.0f}%", "direction": "UP", "tone": "UP"}
+    if pct >= 20.0:
+        return {"badge": f"صعود قوي +{pct:.1f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+    if pct >= 4.0:
+        return {"badge": f"صاعد +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+    if pct <= -50.0:
+        return {"badge": f"هبوط عنيف {pct:.0f}%", "radar_tag": f"{pct:.0f}%", "direction": "DOWN", "tone": "DOWN"}
+    if pct <= -20.0:
+        return {"badge": f"هبوط حاد {pct:.1f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+    if pct <= -4.0:
+        return {"badge": f"هابط {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
+    if pct >= 0:
+        return {"badge": f"إيجابي +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
+    return {"badge": f"سلبي {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
 
 def _clean_headline_text(title: str) -> str:
     txt = re.sub(r"\s+", " ", str(title or "")).strip()
@@ -906,6 +958,8 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
 
     direction = result.get("direction", "UP" if result["change"] >= 0 else "DOWN")
     is_up = direction == "UP"
+    move_info = classify_market_move(market, result.get("change", 0.0))
+    tone = move_info.get("tone", "UP" if is_up else "DOWN")
     score = result["score"]
     strong_liq = result.get("strong_liquidity", False)
     htf_confirmed = result.get("htf_confirmed", False)
@@ -922,6 +976,10 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     accent_main = green if is_up else red
     accent_bg = green_soft if is_up else red_soft
     accent_border = green_border if is_up else red_border
+    badge_bg = green_soft if tone == "UP" else (red_soft if tone == "DOWN" else navy_card)
+    badge_border = green_border if tone == "UP" else (red_border if tone == "DOWN" else navy_border)
+    badge_color = green if tone == "UP" else (red if tone == "DOWN" else gold)
+
     tf_ar = TF_AR_NAMES.get(tf, tf)
     price = result["price"]
     symbol = str(item["symbol"])
@@ -950,8 +1008,8 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     draw_smart(draw, (WIDTH - 95, 285), symbol, 74, white, anchor="rm", use_rtl=False)
     if name_str and name_str != symbol:
         draw_smart(draw, (WIDTH - 95, 345), name_str[:36], 36, muted, anchor="rm", use_rtl=True)
-    draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=accent_bg, outline=accent_border, width=3)
-    draw_smart(draw, (345, 305), "الأكثر ارتفاعا" if is_up else "الأكثر انخفاضا", 44, accent_main, anchor="mm", use_rtl=True)
+    draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=badge_bg, outline=badge_border, width=3)
+    draw_smart(draw, (345, 305), move_info["badge"], 40, badge_color, anchor="mm", use_rtl=True)
     draw.rounded_rectangle((620, 255, 1140, 355), radius=22, fill=gold_soft, outline=gold, width=3)
     draw_smart(draw, (880, 305), f"أولوية السهم: {score} من 100", 44, gold, anchor="mm", use_rtl=True)
 
@@ -1095,7 +1153,7 @@ def create_arabic_radar(market, rows_data):
     W, H = 1600, 380 + max(1, len(rows_to_draw)) * 210
     img = Image.new("RGB", (W, H), "#12172A")
     draw = ImageDraw.Draw(img)
-    title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "الأكثر ارتفاعا ثم الأكثر انخفاضا"
+    title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "ترتيب الحركة حسب نسبة السوق"
     draw_smart(draw, (W // 2, 65), title_txt, 48, "#F7FAFF", anchor="mm", use_rtl=True)
     draw_smart(draw, (W // 2, 128), market_label(market), 38, "#18E082", anchor="mm", use_rtl=True)
 
@@ -1103,19 +1161,20 @@ def create_arabic_radar(market, rows_data):
         row_y = 350 + idx * 210
         item, tf_map, best_res = entry["item"], entry["tf_results"], entry["best"]
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
-        is_up = best_res.get("change", 0) >= 0
+        move_info = classify_market_move(market, best_res.get("change", 0.0))
+        tone = move_info.get("tone", "UP")
 
-        tag_text = "صاعد ▲" if is_up else "هابط ▼"
-        tag_color = "#18E082" if is_up else "#FF4D64"
-        tag_bg = "#0E3126" if is_up else "#36111C"
+        tag_text = move_info["radar_tag"]
+        tag_color = "#18E082" if tone == "UP" else ("#FF4D64" if tone == "DOWN" else "#FFD15C")
+        tag_bg = "#0E3126" if tone == "UP" else ("#36111C" if tone == "DOWN" else "#2E2510")
 
         sym_str = str(item["symbol"])
         name_str = str(item.get("name") or "").strip()
         draw_smart(draw, (1530, row_y - 44), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
         if name_str and name_str != sym_str:
             draw_smart(draw, (1530, row_y - 4), name_str[:24], 24, "#B2C6DE", anchor="rm", use_rtl=True)
-        draw.rounded_rectangle((1265, row_y - 68, 1415, row_y - 12), radius=12, fill=tag_bg, outline=tag_color, width=2)
-        draw_smart(draw, (1340, row_y - 40), tag_text, 28, tag_color, anchor="mm", use_rtl=True)
+        draw.rounded_rectangle((1245, row_y - 68, 1425, row_y - 12), radius=12, fill=tag_bg, outline=tag_color, width=2)
+        draw_smart(draw, (1335, row_y - 40), tag_text, 26, tag_color, anchor="mm", use_rtl=True)
 
         if market == "CRYPTO":
             deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
@@ -1125,8 +1184,8 @@ def create_arabic_radar(market, rows_data):
 
         if market == "US" and best_res.get("reverse_split"):
             sp = best_res["reverse_split"]
-            draw_smart(draw, (1220, row_y - 16), f"تقسيم عكسي: {sp.get('ratio', '')}", 26, "#FF4D64", anchor="rm", use_rtl=True)
-            draw_smart(draw, (1220, row_y + 22), f"تاريخ: {sp.get('date', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1210, row_y - 16), f"تقسيم عكسي: {sp.get('ratio', '')}", 26, "#FF4D64", anchor="rm", use_rtl=True)
+            draw_smart(draw, (1210, row_y + 22), f"تاريخ: {sp.get('date', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
 
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
             cx = 920 - f_idx * 135
@@ -1344,6 +1403,18 @@ def is_otc_or_pink(symbol, exchange="", mic="", name=""):
         return True
     return False
 
+def is_usdt_or_usd_pair(symbol: str) -> bool:
+    s = str(symbol).upper().strip()
+    if not s or "USDC" in s:
+        return False
+    if "/" in s:
+        quote = s.split("/", 1)[1]
+        return quote in ("USDT", "USD")
+    if "-" in s:
+        quote = s.split("-", 1)[1]
+        return quote in ("USDT", "USD")
+    return s.endswith("USDT") or s.endswith("USD")
+
 def order_z_to_a_random(items):
     if not items:
         return []
@@ -1404,23 +1475,24 @@ async def get_sa_symbols(session):
 
 async def get_crypto_symbols(session):
     cached, updated_at = load_universe_with_age("CRYPTO")
-    if cached and (time.time() - updated_at < 30 * 86400):
-        return cached
+    filtered_cached = [x for x in cached if is_usdt_or_usd_pair(x.get("symbol", ""))]
+    if filtered_cached and (time.time() - updated_at < 30 * 86400):
+        return filtered_cached
     if not TWELVEDATA_API_KEY:
-        return cached
+        return filtered_cached
     data = await get_json(session, f"{TWELVE_API}/cryptocurrencies", params={"apikey": TWELVEDATA_API_KEY, "format": "JSON"}, count_td=True)
     rows = data if isinstance(data, list) else (data.get("data", []) if isinstance(data, dict) else [])
     symbols, seen = [], set()
     for it in rows:
         sym = str(it.get("symbol", "")).strip().upper()
-        if sym and sym not in seen and ("USDT" in sym or sym.endswith("USD")):
+        if sym and sym not in seen and is_usdt_or_usd_pair(sym):
             seen.add(sym)
             symbols.append({"symbol": sym, "name": str(it.get("name") or sym)})
     if symbols:
         ordered = order_z_to_a_random(symbols)
         save_universe("CRYPTO", ordered)
         return ordered
-    return cached
+    return filtered_cached
 
 # =========================================================
 # BARS FETCHING & ANALYSIS
@@ -1444,22 +1516,22 @@ def aggregate_bars(bars, factor):
         })
     return merged
 
-def ensure_min_bars(bars, min_len=30):
+def ensure_min_bars(bars, min_len=BARS_DEPTH):
     if not bars:
         return []
     if len(bars) >= min_len:
-        return bars
+        return bars[-min_len:]
     return [dict(bars[0]) for _ in range(min_len - len(bars))] + list(bars)
 
 def _build_multi_tf_from_bars(bars_base):
     if not bars_base:
         return {}
     return {
-        "3m": ensure_min_bars(bars_base, 30),
-        "5m": ensure_min_bars(bars_base, 30),
-        "15m": ensure_min_bars(aggregate_bars(bars_base, 3) or bars_base, 30),
-        "1h": ensure_min_bars(aggregate_bars(bars_base, 12) or bars_base, 30),
-        "4h": ensure_min_bars(aggregate_bars(bars_base, 48) or bars_base, 30),
+        "3m": ensure_min_bars(bars_base, BARS_DEPTH),
+        "5m": ensure_min_bars(bars_base, BARS_DEPTH),
+        "15m": ensure_min_bars(aggregate_bars(bars_base, 3) or bars_base, BARS_DEPTH),
+        "1h": ensure_min_bars(aggregate_bars(bars_base, 12) or bars_base, BARS_DEPTH),
+        "4h": ensure_min_bars(aggregate_bars(bars_base, 48) or bars_base, BARS_DEPTH),
     }
 
 async def td_fetch_multi_tf_batch(session, market, symbols_list):
@@ -1479,7 +1551,7 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
     data = await get_json(
         session,
         f"{TWELVE_API}/time_series",
-        params={"symbol": joined, "interval": "15min", "outputsize": 30, "apikey": TWELVEDATA_API_KEY},
+        params={"symbol": joined, "interval": "15min", "outputsize": BARS_DEPTH, "apikey": TWELVEDATA_API_KEY},
         count_td=True,
     )
     raw_map = (
@@ -1548,7 +1620,7 @@ async def sa_bars_all_tf(session, symbol):
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if not ticks:
         return {}
-    return _build_multi_tf_from_bars(ensure_min_bars(ticks, 30))
+    return _build_multi_tf_from_bars(ensure_min_bars(ticks, BARS_DEPTH))
 
 def ema(values, period):
     if len(values) < period:
@@ -1576,7 +1648,7 @@ def vwap(bars):
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
 def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, us_news=None, crypto_news=None, crypto_stats=None):
-    bars = ensure_min_bars(bars, 30)
+    bars = ensure_min_bars(bars, BARS_DEPTH)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
     price, prev = closes[-1], closes[-2]
@@ -1600,7 +1672,8 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     vol_ratio = (raw_vol / avg_vol) if (avg_vol > 0 and raw_vol > 0) else 1.0
     liq_val = price * raw_vol if raw_vol > 0 else 0.0
     change_pct = ((price / prev) - 1) * 100 if prev else 0
-    direction = "UP" if change_pct >= 0 else "DOWN"
+    move_info = classify_market_move(market, change_pct)
+    direction = move_info["direction"]
     support, resistance = min(x["low"] for x in bars[-30:]), max(x["high"] for x in bars[-30:])
     pad = (cur_atr * 0.30) if cur_atr else (price * 0.005)
     weekly_res = max(x["high"] for x in bars[:-1]) if len(bars) > 5 else resistance
@@ -1614,6 +1687,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
         "previous": prev,
         "change": change_pct,
         "direction": direction,
+        "move_badge": move_info["badge"],
         "atr": cur_atr,
         "vwap": cur_vwap,
         "ema": emas,
@@ -1642,7 +1716,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
         "reverse_split": split_info,
         "us_news": us_news if market == "US" else None,
         "crypto_news": crypto_news if market == "CRYPTO" else None,
-        "score": min(100, max(20, int(55 + change_pct * 2 + (15 if htf_ok else 0)))),
+        "score": min(100, max(20, int(55 + max(-25.0, min(25.0, change_pct)) * 1.2 + (15 if htf_ok else 0)))),
     }
 
 async def process_market(session, market, symbols):
@@ -1742,7 +1816,11 @@ async def main():
     await asyncio.to_thread(ensure_fonts)
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30), timeout=aiohttp.ClientTimeout(total=25)) as session:
         runner = await start_webhook_server(session)
-        universes = {"US": load_universe("US"), "TASI": load_universe("TASI"), "CRYPTO": load_universe("CRYPTO")}
+        universes = {
+            "US": load_universe("US"),
+            "TASI": load_universe("TASI"),
+            "CRYPTO": [x for x in load_universe("CRYPTO") if is_usdt_or_usd_pair(x.get("symbol", ""))],
+        }
         UNIVERSES_REF.update(universes)
         try:
             while True:
