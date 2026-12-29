@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.29 - TASI DAILY % + US SESSIONS + OVERNIGHT 🟣
+# AI PRO MAX V18.30 - FULL CODE + TOP 10 + US SESSIONS
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.29"
+VERSION = "V18.30"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -49,6 +49,9 @@ US_EXTENDED_HOURS = os.getenv("US_EXTENDED_HOURS", "true").strip().lower() in ("
 US_OVERNIGHT_MOVERS_URL = os.getenv("US_OVERNIGHT_MOVERS_URL", "").strip()
 US_OVERNIGHT_TTL = int(os.getenv("US_OVERNIGHT_TTL", "300"))
 US_OVERNIGHT_MIN_MOVE_PCT = float(os.getenv("US_OVERNIGHT_MIN_MOVE_PCT", "2.0"))
+
+TOP_MOVERS_COUNT = int(os.getenv("TOP_MOVERS_COUNT", "10"))
+TOP_SUMMARY_INTERVAL = int(os.getenv("TOP_SUMMARY_INTERVAL", "900"))
 
 BARS_DEPTH = 30
 SPLITS_TTL = 30 * 86400
@@ -125,6 +128,7 @@ CRYPTO_VOL_CACHE = {}
 SAHMK_SUMMARY_CACHE = {"ts": 0.0, "quotes": {}, "movers": []}
 SAHMK_QUOTE_CACHE = {}
 US_OVERNIGHT_CACHE = {"ts": 0.0, "symbols": set(), "pct_map": {}}
+LAST_TOP_SUMMARY_TS = {"US": 0.0, "TASI": 0.0, "CRYPTO": 0.0}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -234,7 +238,6 @@ def classify_market_move(market: str, change_pct: float):
             return {"badge": f"إيجابي +{pct:.2f}%", "radar_tag": f"+{pct:.1f}%", "direction": "UP", "tone": "UP"}
         return {"badge": f"سلبي {pct:.2f}%", "radar_tag": f"{pct:.1f}%", "direction": "DOWN", "tone": "DOWN"}
 
-    # CRYPTO (open percentage)
     if pct >= 100.0:
         return {"badge": f"اندفاع +{pct:.0f}%", "radar_tag": f"+{pct:.0f}%", "direction": "UP", "tone": "UP"}
     if pct >= 20.0:
@@ -390,15 +393,15 @@ def get_us_session_info():
     et_offset = -4 if 3 <= now_utc.month <= 11 else -5
     now_et = now_utc + timedelta(hours=et_offset)
     if now_et.weekday() >= 5:
-        return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "is_night": True}
+        return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "badge": "🟣", "is_night": True}
     mins = now_et.hour * 60 + now_et.minute
     if 240 <= mins < 570:
-        return {"code": "PRE", "label": "قبل الافتتاح", "is_night": False}
+        return {"code": "PRE", "label": "قبل الافتتاح 🟠", "badge": "🟠", "is_night": False}
     if 570 <= mins < 960:
-        return {"code": "REGULAR", "label": "أثناء التداول", "is_night": False}
+        return {"code": "REGULAR", "label": "التداول 🟢", "badge": "🟢", "is_night": False}
     if 960 <= mins < 1200:
-        return {"code": "AFTER", "label": "بعد الإغلاق", "is_night": False}
-    return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "is_night": True}
+        return {"code": "AFTER", "label": "بعد الإغلاق 🔵", "badge": "🔵", "is_night": False}
+    return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "badge": "🟣", "is_night": True}
 
 def get_us_session_label():
     return get_us_session_info()["label"]
@@ -719,6 +722,99 @@ def save_us_split(symbol, entry):
     """, (sym, ratio, sdate, time.time()))
     con.commit()
     con.close()
+
+# =========================================================
+# TOP 10 MOVERS SUMMARY
+# =========================================================
+
+def collect_top_movers(market: str, limit: int = TOP_MOVERS_COUNT):
+    entries = []
+    if market == "TASI":
+        quotes = SAHMK_SUMMARY_CACHE.get("quotes") or {}
+        for sym, q in quotes.items():
+            try:
+                pct = float(q.get("change_percent") or 0.0)
+                price = float(q.get("price") or q.get("close") or 0.0)
+                vol = float(q.get("volume") or 0.0)
+                entries.append({
+                    "symbol": str(sym).upper(),
+                    "pct": pct,
+                    "abs_pct": abs(pct),
+                    "price": price,
+                    "liq": price * vol if price > 0 and vol > 0 else 0.0,
+                    "night": False,
+                })
+            except Exception:
+                continue
+    else:
+        overnight_syms = US_OVERNIGHT_CACHE.get("symbols") or set()
+        overnight_map = US_OVERNIGHT_CACHE.get("pct_map") or {}
+        prefix = f"{market}:"
+        for key, cache_obj in TD_BARS_CACHE.items():
+            if not key.startswith(prefix):
+                continue
+            sym = key.split(":", 1)[1].upper()
+            bars = (cache_obj.get("tfs") or {}).get("15m") or (cache_obj.get("tfs") or {}).get("5m") or []
+            if len(bars) < 2:
+                continue
+            prev_c = float(bars[-2].get("close") or 0.0)
+            last_c = float(bars[-1].get("close") or 0.0)
+            vol = float(bars[-1].get("volume") or 0.0)
+            if prev_c <= 0 or last_c <= 0:
+                continue
+            pct = overnight_map.get(sym, ((last_c / prev_c) - 1.0) * 100.0)
+            entries.append({
+                "symbol": sym,
+                "pct": float(pct),
+                "abs_pct": abs(float(pct)),
+                "price": last_c,
+                "liq": last_c * vol if vol > 0 else 0.0,
+                "night": (market == "US" and (sym in overnight_syms or get_us_session_info()["is_night"])),
+            })
+
+    entries.sort(key=lambda x: (x["abs_pct"], x["liq"]), reverse=True)
+    return entries[:limit]
+
+def format_top_movers_message(market: str, limit: int = TOP_MOVERS_COUNT) -> str:
+    movers = collect_top_movers(market, limit=limit)
+    unit = "ريال" if market == "TASI" else "دولار"
+    sess_badge = get_us_session_info()["badge"] if market == "US" else ("🇸🇦" if market == "TASI" else "🪙")
+    header = f"⚡ ملخص أسرع {limit} تحركاً الآن | {market_label(market)} {sess_badge}"
+    if not movers:
+        return f"{header}\nلا توجد بيانات كافية بعد في الكاش."
+
+    lines = [header]
+    for i, row in enumerate(movers, 1):
+        pct = row["pct"]
+        arrow = "🟢 ▲" if pct > 0 else ("🔴 ▼" if pct < 0 else "⚪")
+        night_tag = " 🟣" if (market == "US" and row.get("night")) else ""
+        liq_txt = f" | سيولة: {fmt_exact_integer(row['liq'])} {unit}" if row["liq"] > 0 else ""
+        lines.append(
+            f"{i:02d}. <code>{row['symbol']}</code>{night_tag} {arrow} <b>{pct:+.2f}%</b> | {fmt_num(row['price'])} {unit}{liq_txt}"
+        )
+    return "\n".join(lines)
+
+async def maybe_send_top_movers_summary(session, market: str, force: bool = False):
+    token, chat = bot_details(market)
+    if not token or not chat:
+        return False
+    now_ts = time.time()
+    if not force and (now_ts - LAST_TOP_SUMMARY_TS.get(market, 0.0)) < TOP_SUMMARY_INTERVAL:
+        return False
+    msg = format_top_movers_message(market, limit=TOP_MOVERS_COUNT)
+    try:
+        async with session.post(
+            f"{TELEGRAM_API}/bot{token}/sendMessage",
+            json={"chat_id": chat, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status == 200 and data.get("ok"):
+                LAST_TOP_SUMMARY_TS[market] = now_ts
+                return True
+    except Exception:
+        pass
+    return False
 
 # =========================================================
 # CRYPTO & US NEWS + OVERNIGHT MOVERS + FALLBACK STATS
@@ -1427,13 +1523,16 @@ def order_movers_top_gainers_then_losers(market, universe):
     )
     return gainers + losers
 
-async def telegram_text(session, token, chat, message):
+async def telegram_text(session, token, chat, message, parse_mode=None):
     if not token or not chat:
         return False
+    payload = {"chat_id": chat, "text": message, "disable_web_page_preview": True}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     try:
         async with session.post(
             f"{TELEGRAM_API}/bot{token}/sendMessage",
-            json={"chat_id": chat, "text": message, "disable_web_page_preview": True},
+            json=payload,
             timeout=aiohttp.ClientTimeout(total=15),
         ) as resp:
             data = await resp.json(content_type=None)
@@ -1467,17 +1566,21 @@ async def start_webhook_server(http_session):
             msg = payload.get("message") or {}
             txt = (msg.get("text") or "").strip()
             cid = (msg.get("chat") or {}).get("id")
-            if txt.startswith("/start") and cid:
+            if cid:
                 tok, _ = bot_details(market)
-                cnt = len(UNIVERSES_REF.get(market, []))
-                pos = get_cursor(market)
-                extra = ""
-                if market == "TASI":
-                    d_used, h_used = _get_sahmk_day_stats()
-                    extra = f" | SAHMK: {d_used}/{SAHMK_DAILY_SOFT_CAP} (الساعة: {h_used})"
-                asyncio.create_task(
-                    telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}{extra}")
-                )
+                if txt.startswith("/top"):
+                    msg_top = format_top_movers_message(market, limit=TOP_MOVERS_COUNT)
+                    asyncio.create_task(telegram_text(req.app["http_session"], tok, cid, msg_top, parse_mode="HTML"))
+                elif txt.startswith("/start"):
+                    cnt = len(UNIVERSES_REF.get(market, []))
+                    pos = get_cursor(market)
+                    extra = ""
+                    if market == "TASI":
+                        d_used, h_used = _get_sahmk_day_stats()
+                        extra = f" | SAHMK: {d_used}/{SAHMK_DAILY_SOFT_CAP} (الساعة: {h_used})"
+                    asyncio.create_task(
+                        telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}{extra}")
+                    )
             return web.json_response({"ok": True})
         app.router.add_post(f"/telegram/{m}", _cb)
     runner = web.AppRunner(app, access_log=None)
@@ -1925,6 +2028,7 @@ async def process_market(session, market, symbols):
             if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
                 sent += 1
 
+    await maybe_send_top_movers_summary(session, market)
     log.info("%s scanned %s/%s | sent=%s", market, end, len(symbols), sent)
 
 async def main():
