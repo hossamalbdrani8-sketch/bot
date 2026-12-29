@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.29 - TASI DAILY % + US SESSIONS + OVERNIGHT 🟣 + SPARKLINE
+# AI PRO MAX V18.30 - SECTOR TAG + LIVE MOMENTUM TICKER + ZERO EXTERNAL SITES
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.29"
+VERSION = "V18.30"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -46,7 +46,6 @@ US_TOKEN = os.getenv("US_TOKEN", "").strip()
 
 US_MIN_PRICE = float(os.getenv("US_MIN_PRICE", "0.15"))
 US_EXTENDED_HOURS = os.getenv("US_EXTENDED_HOURS", "true").strip().lower() in ("1", "true", "yes", "on")
-US_OVERNIGHT_MOVERS_URL = os.getenv("US_OVERNIGHT_MOVERS_URL", "").strip()
 US_OVERNIGHT_TTL = int(os.getenv("US_OVERNIGHT_TTL", "300"))
 US_OVERNIGHT_MIN_MOVE_PCT = float(os.getenv("US_OVERNIGHT_MIN_MOVE_PCT", "2.0"))
 
@@ -125,6 +124,11 @@ CRYPTO_VOL_CACHE = {}
 SAHMK_SUMMARY_CACHE = {"ts": 0.0, "quotes": {}, "movers": []}
 SAHMK_QUOTE_CACHE = {}
 US_OVERNIGHT_CACHE = {"ts": 0.0, "symbols": set(), "pct_map": {}}
+MOMENTUM_TICKER_STATE = {
+    "US": {"symbol": "", "phase": 0, "updated": 0.0},
+    "TASI": {"symbol": "", "phase": 0, "updated": 0.0},
+    "CRYPTO": {"symbol": "", "phase": 0, "updated": 0.0},
+}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -200,6 +204,62 @@ US_NEWS_WORDS = {
     "stock": "السهم",
 }
 
+TASI_SECTOR_PREFIX = {
+    "2222": "طاقة", "2380": "طاقة", "2030": "طاقة", "4200": "طاقة",
+    "2010": "بتروكيماويات", "2020": "بتروكيماويات", "2290": "بتروكيماويات",
+    "1120": "بنوك", "1180": "بنوك", "1010": "بنوك", "1050": "بنوك", "1150": "بنوك",
+    "7010": "اتصالات", "7020": "اتصالات", "7030": "اتصالات",
+    "2050": "أغذية", "2280": "أغذية", "6001": "أغذية", "6002": "أغذية",
+    "4001": "تجزئة", "4190": "تجزئة", "4240": "تجزئة",
+    "4030": "نقل", "4260": "نقل", "4110": "نقل",
+    "4090": "رعاية صحية", "4007": "رعاية صحية",
+    "4300": "عقار", "4310": "عقار", "4320": "عقار",
+}
+
+def infer_sector_ar(market: str, symbol: str, name: str = "") -> str:
+    sym = str(symbol or "").upper().strip()
+    txt = f"{sym} {str(name or '').lower()}"
+    if market == "CRYPTO":
+        if any(k in txt for k in ("BTC", "ETH", "SOL", "BNB", "AVAX", "ADA", "DOT", "LINK")):
+            return "طبقة أولى"
+        if any(k in txt for k in ("UNI", "AAVE", "CAKE", "CRV", "SUSHI", "DYDX")):
+            return "تمويل لامركزي"
+        if any(k in txt for k in ("FET", "RNDR", "TAO", "NEAR", "AGIX")):
+            return "ذكاء اصطناعي"
+        return "أصل رقمي"
+    if market == "TASI":
+        code = sym.replace(".SR", "")
+        if code in TASI_SECTOR_PREFIX:
+            return TASI_SECTOR_PREFIX[code]
+        if code.startswith("1"):
+            return "بنوك ومالية"
+        if code.startswith("2"):
+            return "صناعة وطاقة"
+        if code.startswith("3"):
+            return "أسمنت ومواد"
+        if code.startswith("4"):
+            return "خدمات وتجزئة"
+        if code.startswith("6"):
+            return "أغذية وزراعة"
+        if code.startswith("7"):
+            return "اتصالات وتقنية"
+        if code.startswith("8"):
+            return "تأمين"
+        return "سوق سعودي"
+    if any(k in txt for k in ("ENERGY", "OIL", "GAS", "PETRO", "UTIL", "POWER", "SOLAR", "XOM", "CVX", "NEE", "WTRG")):
+        return "طاقة ومرافق"
+    if any(k in txt for k in ("BANK", "FIN", "CAP", "BANC", "INS", "JPM", "BAC", "GS", "MS", "V", "MA")):
+        return "بنوك ومالية"
+    if any(k in txt for k in ("TECH", "SEMI", "CHIP", "SOFT", "CLOUD", "AI", "NVDA", "AAPL", "MSFT", "AMD", "META", "GOOGL")):
+        return "تقنية وأشباه"
+    if any(k in txt for k in ("BIO", "PHARMA", "HEALTH", "MED", "CLIN", "LLY", "JNJ", "PFE", "UNH")):
+        return "رعاية صحية"
+    if any(k in txt for k in ("RETAIL", "FOOD", "REST", "HOTEL", "AMZN", "COST", "WMT", "MCD", "YUM")):
+        return "استهلاك وتجزئة"
+    if any(k in txt for k in ("AIR", "RAIL", "LOGIS", "SHIP", "DEFENSE", "BA", "LMT", "UBER")):
+        return "نقل ودفاع"
+    return "أسهم متنوعة"
+
 def classify_market_move(market: str, change_pct: float):
     pct = float(change_pct or 0.0)
     if market == "TASI":
@@ -259,32 +319,23 @@ def translate_us_headline_local(title: str, symbol: str = "") -> str:
     clean = _clean_headline_text(title)
     if not clean:
         return ""
-
     low = clean.lower()
     pct_match = re.search(r"(\d+(?:\.\d+)?)\s*%", clean)
     pct_txt = f" بنسبة {pct_match.group(1)}%" if pct_match else ""
-
     days_txt = ""
     for pat, ar_days in US_NEWS_PHRASES[:4]:
         if re.search(pat, low):
             days_txt = f" لـ {ar_days}"
             break
-
     if any(k in low for k in ("gains", "gain", "surge", "surges", "rally", "rallies")):
         base = f"صعود{pct_txt}{days_txt}".strip()
         if any(k in low for k in ("continue", "continuing", "extends", "amid")):
             base = f"استمرار {base}"
         return base[:46]
-
     out = clean
     for pat, ar_rep in US_NEWS_PHRASES:
         out = re.sub(pat, ar_rep, out, flags=re.I)
-
-    def _repl_word(m):
-        w = m.group(0).lower()
-        return US_NEWS_WORDS.get(w, m.group(0))
-
-    out = re.sub(r"\b[A-Za-z]+\b", _repl_word, out)
+    out = re.sub(r"\b[A-Za-z]+\b", lambda m: US_NEWS_WORDS.get(m.group(0).lower(), m.group(0)), out)
     out = re.sub(r"\s+", " ", out).strip()
     if symbol:
         out = re.sub(rf"\b{re.escape(symbol.upper())}\b", "", out, flags=re.I).strip()
@@ -341,12 +392,10 @@ def _can_call_sahmk(reserve_for_summary=False):
     SAHMK_CALL_TIMESTAMPS = [t for t in SAHMK_CALL_TIMESTAMPS if now_ts - t < 60.0]
     if len(SAHMK_CALL_TIMESTAMPS) >= MAX_SAHMK_CALLS_PER_MIN:
         return False
-
     dt = _ksa_now(now_ts)
     day_used, hour_used = _get_sahmk_day_stats(now_ts)
     if day_used >= SAHMK_DAILY_SOFT_CAP:
         return False
-
     remaining_day = SAHMK_DAILY_SOFT_CAP - day_used
     hours_left = max(1, 24 - dt.hour)
     hourly_target = max(1, (remaining_day + hours_left - 1) // hours_left)
@@ -479,6 +528,12 @@ def db():
         )
     """)
     con.execute("""
+        CREATE TABLE IF NOT EXISTS momentum_leader (
+            market TEXT PRIMARY KEY, symbol TEXT, sector TEXT, pct REAL,
+            liquidity REAL, score REAL, active INTEGER DEFAULT 1, updated REAL
+        )
+    """)
+    con.execute("""
         CREATE TABLE IF NOT EXISTS migrations (
             key TEXT PRIMARY KEY, done REAL
         )
@@ -494,7 +549,6 @@ def purge_stale_tasi_seeded_ticks():
         con.execute("DELETE FROM targets WHERE market='TASI'")
         con.execute("INSERT INTO migrations VALUES('purge_v1818_tasi', ?)", (time.time(),))
         con.commit()
-        log.info("Purged old V18.18 seeded TASI ticks and targets")
     con.close()
 
 def get_cursor(market):
@@ -574,10 +628,7 @@ def get_tasi_latest_pct_map():
     if pct_map:
         return pct_map
     con = db()
-    rows = con.execute("""
-        SELECT symbol, close FROM live_ticks
-        WHERE market='TASI' ORDER BY ts DESC
-    """).fetchall()
+    rows = con.execute("SELECT symbol, close FROM live_ticks WHERE market='TASI' ORDER BY ts DESC").fetchall()
     con.close()
     by_sym = {}
     for sym, c in rows:
@@ -624,14 +675,12 @@ def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
     step = (cur_atr * 0.5) if (cur_atr and cur_atr > 0) else (price * 0.01)
     if step <= 0 or price <= 0:
         return direction
-
     con = db()
     rows = con.execute(
         "SELECT direction, target_price, hit FROM targets WHERE market=? AND symbol=? AND timeframe=?",
         (market, symbol, tf),
     ).fetchall()
     dirs = {str(r[0] or "UP") for r in rows}
-
     needs_reset = (not rows) or (dirs != {direction})
     if not needs_reset:
         for d_old, tp_old, h_old in rows:
@@ -643,12 +692,8 @@ def sync_targets_for_direction(market, symbol, tf, price, cur_atr, change_pct):
                 if direction == "DOWN" and price > tp_val * 1.005:
                     needs_reset = True
                     break
-
     if needs_reset:
-        con.execute(
-            "DELETE FROM targets WHERE market=? AND symbol=? AND timeframe=?",
-            (market, symbol, tf),
-        )
+        con.execute("DELETE FROM targets WHERE market=? AND symbol=? AND timeframe=?", (market, symbol, tf))
         for n in range(1, 21):
             target_price = (price + step * n) if direction == "UP" else max(0.0001, price - step * n)
             con.execute(
@@ -666,7 +711,6 @@ def evaluate_targets_hits(market, symbol, tf, price, direction, high=None, low=N
     h_val = float(high) if high is not None and float(high) > 0 else p
     l_val = float(low) if low is not None and float(low) > 0 else p
     eps = max(1e-9, p * 1e-6)
-
     con = db()
     rows = con.execute(
         "SELECT target_no, target_price, hit FROM targets WHERE market=? AND symbol=? AND timeframe=? ORDER BY target_no",
@@ -719,6 +763,96 @@ def save_us_split(symbol, entry):
     con.commit()
     con.close()
 
+def update_momentum_leader(market: str, radar_rows: list):
+    candidates = []
+    for entry in radar_rows:
+        item = entry["item"]
+        res = entry["best"]
+        sym = str(item.get("symbol") or "").upper()
+        pct = float(res.get("session_change_pct", res.get("change", 0.0)) or 0.0)
+        liq = float(res.get("liquidity_value", 0.0) or 0.0)
+        rsi_v = float(res.get("rsi_14") or 50.0)
+        vol_ok = 1.0 if res.get("strong_liquidity") else (0.5 if res.get("accumulation") else 0.0)
+        momentum_active = (pct > 0.0) and (rsi_v >= 48.0) and (res.get("accumulation") or res.get("strong_liquidity"))
+        score = (max(0.0, pct) * 12.0) + (vol_ok * 20.0) + (max(0.0, rsi_v - 40.0) * 0.4) + (min(liq, 50_000_000) / 2_000_000.0)
+        candidates.append({
+            "symbol": sym,
+            "sector": res.get("sector_ar") or infer_sector_ar(market, sym, item.get("name", "")),
+            "pct": pct,
+            "liq": liq,
+            "score": score,
+            "active": 1 if momentum_active else 0,
+        })
+
+    con = db()
+    prev_row = con.execute("SELECT symbol, sector, pct, liquidity, score, active FROM momentum_leader WHERE market=?", (market,)).fetchone()
+
+    active_cands = [c for c in candidates if c["active"] == 1]
+    chosen = None
+    status_flag = "GREEN"
+
+    if active_cands:
+        active_cands.sort(key=lambda x: x["score"], reverse=True)
+        chosen = active_cands[0]
+        status_flag = "GREEN"
+    elif prev_row and prev_row[5] == 1:
+        prev_sym = prev_row[0]
+        matched_prev = next((c for c in candidates if c["symbol"] == prev_sym), None)
+        if matched_prev and matched_prev["pct"] <= 0:
+            status_flag = "EXHAUSTED_RED"
+            chosen = matched_prev
+            chosen["active"] = 0
+            # اختيار التالي تلقائياً بعد إظهار انتهاء الزخم الأحمر
+            next_cands = [c for c in candidates if c["symbol"] != prev_sym]
+            if next_cands:
+                next_cands.sort(key=lambda x: x["score"], reverse=True)
+                nxt = next_cands[0]
+                con.execute(
+                    "INSERT OR REPLACE INTO momentum_leader VALUES(?,?,?,?,?,?,?,?)",
+                    (market, nxt["symbol"], nxt["sector"], nxt["pct"], nxt["liq"], nxt["score"], 1 if nxt["pct"] > 0 else 0, time.time()),
+                )
+                con.commit()
+                con.close()
+                state = MOMENTUM_TICKER_STATE[market]
+                state["phase"] = (state["phase"] + 1) % 4
+                return {
+                    "prev_symbol": prev_sym,
+                    "prev_pct": matched_prev["pct"],
+                    "symbol": nxt["symbol"],
+                    "sector": nxt["sector"],
+                    "pct": nxt["pct"],
+                    "active": nxt["pct"] > 0,
+                    "exhausted_prev": True,
+                    "phase": state["phase"],
+                }
+
+    if not chosen and candidates:
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+        chosen = candidates[0]
+
+    if chosen:
+        con.execute(
+            "INSERT OR REPLACE INTO momentum_leader VALUES(?,?,?,?,?,?,?,?)",
+            (market, chosen["symbol"], chosen["sector"], chosen["pct"], chosen["liq"], chosen["score"], chosen["active"], time.time()),
+        )
+        con.commit()
+    con.close()
+
+    state = MOMENTUM_TICKER_STATE[market]
+    state["phase"] = (state["phase"] + 1) % 4
+    if chosen:
+        return {
+            "prev_symbol": prev_row[0] if prev_row else "",
+            "prev_pct": prev_row[2] if prev_row else 0.0,
+            "symbol": chosen["symbol"],
+            "sector": chosen["sector"],
+            "pct": chosen["pct"],
+            "active": bool(chosen["active"]),
+            "exhausted_prev": status_flag == "EXHAUSTED_RED",
+            "phase": state["phase"],
+        }
+    return None
+
 # =========================================================
 # CRYPTO & US NEWS + OVERNIGHT MOVERS + FALLBACK STATS
 # =========================================================
@@ -770,7 +904,6 @@ async def fetch_us_news(session, symbol):
     cached = US_NEWS_CACHE.get(sym)
     if cached and (now_ts - cached["ts"]) < US_NEWS_TTL:
         return cached["item"]
-
     feed_urls = [
         f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={urllib.parse.quote(sym)}&region=US&lang=en-US",
         f"https://news.google.com/rss/search?q={urllib.parse.quote(f'{sym} stock news')}&hl=en-US&gl=US&ceid=US:en",
@@ -791,29 +924,16 @@ async def fetch_us_news(session, symbol):
                         continue
                     if any(k in low for k in US_NEG_KEYWORDS):
                         ar_title = translate_us_headline_local(title, sym)
-                        picked = {
-                            "kind": "neg",
-                            "title": title,
-                            "title_ar": ar_title,
-                            "date": pub_date[:16],
-                            "text": f"🔴 خبر سلبي: {ar_title}",
-                        }
+                        picked = {"kind": "neg", "title": title, "title_ar": ar_title, "date": pub_date[:16], "text": f"🔴 خبر سلبي: {ar_title}"}
                         break
                     if any(k in low for k in US_POS_KEYWORDS):
                         ar_title = translate_us_headline_local(title, sym)
-                        picked = {
-                            "kind": "pos",
-                            "title": title,
-                            "title_ar": ar_title,
-                            "date": pub_date[:16],
-                            "text": f"🟢 خبر إيجابي: {ar_title}",
-                        }
+                        picked = {"kind": "pos", "title": title, "title_ar": ar_title, "date": pub_date[:16], "text": f"🟢 خبر إيجابي: {ar_title}"}
                         break
             if picked:
                 break
         except Exception:
             continue
-
     US_NEWS_CACHE[sym] = {"ts": now_ts, "item": picked}
     return picked
 
@@ -821,27 +941,8 @@ async def fetch_us_overnight_movers(session):
     now_ts = time.time()
     if (now_ts - US_OVERNIGHT_CACHE["ts"]) < US_OVERNIGHT_TTL and US_OVERNIGHT_CACHE["symbols"]:
         return US_OVERNIGHT_CACHE
-
     symbols_set = set()
     pct_map = {}
-
-    if US_OVERNIGHT_MOVERS_URL:
-        data = await get_json(session, US_OVERNIGHT_MOVERS_URL, count_td=False)
-        rows = data if isinstance(data, list) else (data.get("data") or data.get("movers") or [] if isinstance(data, dict) else [])
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            sym = str(row.get("symbol") or row.get("ticker") or "").strip().upper()
-            if not sym:
-                continue
-            try:
-                pct = float(row.get("change_percent") or row.get("pct_change") or row.get("change_pct") or 0.0)
-            except Exception:
-                pct = 0.0
-            if abs(pct) >= US_OVERNIGHT_MIN_MOVE_PCT:
-                symbols_set.add(sym)
-                pct_map[sym] = pct
-
     for key, entry in TD_BARS_CACHE.items():
         if not key.startswith("US:"):
             continue
@@ -852,7 +953,6 @@ async def fetch_us_overnight_movers(session):
             if abs(pct) >= US_OVERNIGHT_MIN_MOVE_PCT:
                 symbols_set.add(sym)
                 pct_map.setdefault(sym, pct)
-
     US_OVERNIGHT_CACHE["ts"] = now_ts
     US_OVERNIGHT_CACHE["symbols"] = symbols_set
     US_OVERNIGHT_CACHE["pct_map"] = pct_map
@@ -1021,12 +1121,11 @@ def money_ar(value, market):
     return f"{fmt_num(value)} {currency_ar(market)}"
 
 # =========================================================
-# DASHBOARD & RADAR
+# DASHBOARD & RADAR (WITH LIVE MOMENTUM TICKER)
 # =========================================================
 
-def draw_sparkline_panel(image, draw, x1, y1, x2, y2, result, is_up, accent_main, accent_border, navy_panel, navy_border, gold, muted, white):
+def draw_sparkline_panel(image, draw, x1, y1, x2, y2, result, is_up, accent_main, navy_panel, navy_border, gold, muted, white):
     draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=navy_panel, outline=navy_border, width=3)
-
     tf_ar = TF_AR_NAMES.get(result.get("tf", "1h"), "1 ساعة")
     rsi_val = result.get("rsi_14")
     rsi_txt = f"{rsi_val:.1f}" if rsi_val is not None else "--"
@@ -1043,11 +1142,8 @@ def draw_sparkline_panel(image, draw, x1, y1, x2, y2, result, is_up, accent_main
         draw_smart(draw, ((x1 + x2) // 2, (y1 + y2) // 2 + 30), "لا توجد بيانات كافية لرسم المنحنى", 38, muted, anchor="mm", use_rtl=True)
         return
 
-    chart_x1 = x1 + 90
-    chart_x2 = x2 - 90
-    chart_y1 = y1 + 195
-    chart_y2 = y2 - 75
-
+    chart_x1, chart_x2 = x1 + 90, x2 - 90
+    chart_y1, chart_y2 = y1 + 195, y2 - 75
     vals = [float(v) for v in closes[-30:]]
     vwap_val = result.get("vwap")
     ref_line = float(result.get("weekly_resistance") or max(vals))
@@ -1056,43 +1152,37 @@ def draw_sparkline_panel(image, draw, x1, y1, x2, y2, result, is_up, accent_main
     span = max(1e-9, max_v - min_v)
 
     def _to_y(val):
-        ratio = (float(val) - min_v) / span
-        return int(chart_y2 - ratio * (chart_y2 - chart_y1))
+        return int(chart_y2 - ((float(val) - min_v) / span) * (chart_y2 - chart_y1))
 
-    # خط المقاومة/الهدف العلوي المتقطع
     ref_y = _to_y(ref_line)
     for gx in range(chart_x1, chart_x2, 26):
         draw.line((gx, ref_y, min(chart_x2, gx + 14), ref_y), fill="#7A3854", width=2)
 
-    # خط VWAP المتقطع
     if vwap_val is not None:
         vw_y = _to_y(vwap_val)
         for gx in range(chart_x1, chart_x2, 22):
             draw.line((gx, vw_y, min(chart_x2, gx + 12), vw_y), fill="#3B6EA5", width=2)
 
-    # إحداثيات النقاط الـ 30
     n_pts = len(vals)
-    pts = []
-    for i, val in enumerate(vals):
-        px = chart_x1 if n_pts == 1 else int(chart_x1 + (i / (n_pts - 1)) * (chart_x2 - chart_x1))
-        py = _to_y(val)
-        pts.append((px, py))
+    pts = [
+        (
+            chart_x1 if n_pts == 1 else int(chart_x1 + (i / (n_pts - 1)) * (chart_x2 - chart_x1)),
+            _to_y(val),
+        )
+        for i, val in enumerate(vals)
+    ]
 
-    # تعبئة شبه شفافة أسفل المنحنى
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
     poly = pts + [(pts[-1][0], chart_y2), (pts[0][0], chart_y2)]
-    fill_rgba = (24, 224, 130, 36) if is_up else (255, 77, 100, 36)
-    odraw.polygon(poly, fill=fill_rgba)
-    merged = Image.alpha_composite(image.convert("RGBA"), overlay)
-    image.paste(merged.convert("RGB"))
+    odraw.polygon(poly, fill=(24, 224, 130, 36) if is_up else (255, 77, 100, 36))
+    image.paste(Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB"))
 
     draw.line(pts, fill=accent_main, width=6)
     for px, py in pts:
         r = 9 if (px, py) == pts[-1] else 6
         draw.ellipse((px - r, py - r, px + r, py + r), fill=accent_main, outline="#06101E", width=2)
 
-    # تسميات القاع وآخر سعر
     min_idx = vals.index(min(vals))
     draw_smart(draw, (pts[min_idx][0], min(chart_y2 - 12, pts[min_idx][1] + 34)), fmt_num(vals[min_idx]), 30, muted, anchor="mm", use_rtl=False)
     draw_smart(draw, (pts[-1][0] - 10, max(chart_y1 - 12, pts[-1][1] - 32)), fmt_num(vals[-1]), 34, white, anchor="rm", use_rtl=False)
@@ -1130,6 +1220,7 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     price = result["price"]
     symbol = str(item["symbol"])
     name_str = str(item.get("name") or "").strip()
+    sector_ar = result.get("sector_ar") or infer_sector_ar(market, symbol, name_str)
 
     def panel_box(x1, y1, x2, y2, fill=navy_panel, outline=navy_border, width=3):
         draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=fill, outline=outline, width=width)
@@ -1151,9 +1242,16 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     draw_smart(draw, (95, 108), f"{market_label(market)}  |  {tf_ar}", 40, header_color, anchor="lm", use_rtl=True)
 
     panel_box(50, 205, WIDTH - 50, 815, fill=navy_panel, outline=accent_border, width=4)
+    # اسم السهم + شارة النشاط/القطاع بجانبه يمين
     draw_smart(draw, (WIDTH - 95, 285), symbol, 74, white, anchor="rm", use_rtl=False)
+    sector_x2 = WIDTH - 115 - int(draw.textlength(symbol, font=load_en_font(74))) - 24
+    sector_x1 = max(1170, sector_x2 - 260)
+    draw.rounded_rectangle((sector_x1, 250, sector_x2, 326), radius=16, fill=navy_card, outline=gold, width=2)
+    draw_smart(draw, ((sector_x1 + sector_x2) // 2, 288), sector_ar, 34, gold, anchor="mm", use_rtl=True)
+
     if name_str and name_str != symbol:
-        draw_smart(draw, (WIDTH - 95, 345), name_str[:36], 36, muted, anchor="rm", use_rtl=True)
+        draw_smart(draw, (WIDTH - 95, 362), name_str[:36], 34, muted, anchor="rm", use_rtl=True)
+
     draw.rounded_rectangle((95, 255, 595, 355), radius=22, fill=badge_bg, outline=badge_border, width=3)
     draw_smart(draw, (345, 305), move_info["badge"], 40, badge_color, anchor="mm", use_rtl=True)
     draw.rounded_rectangle((620, 255, 1140, 355), radius=22, fill=gold_soft, outline=gold, width=3)
@@ -1213,11 +1311,7 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
 
-    # لوحة مسار 30 شمعة الأخيرة مع VWAP و RSI و R:R
-    draw_sparkline_panel(
-        image, draw, 50, 835, WIDTH - 50, 1245,
-        result, is_up, accent_main, accent_border, navy_panel, navy_border, gold, muted, white,
-    )
+    draw_sparkline_panel(image, draw, 50, 835, WIDTH - 50, 1245, result, is_up, accent_main, navy_panel, navy_border, gold, muted, white)
 
     panel_box(50, 1265, WIDTH - 50, 1820, fill=navy_panel, outline=navy_border, width=3)
     draw_smart(draw, (WIDTH - 95, 1320), "حجم التداول والسيولة والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
@@ -1302,18 +1396,45 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     out.name = f"{symbol}_{tf}.png"
     return out
 
-def create_arabic_radar(market, rows_data):
+def create_arabic_radar(market, rows_data, ticker_info=None):
     rows_to_draw = rows_data[:6]
-    W, H = 1600, 380 + max(1, len(rows_to_draw)) * 210
+    W, H = 1600, 455 + max(1, len(rows_to_draw)) * 210
     img = Image.new("RGB", (W, H), "#12172A")
     draw = ImageDraw.Draw(img)
+
     title_txt = "رادار الفريمات - رمز مستقل" if len(rows_to_draw) == 1 else "ترتيب الحركة حسب نسبة السوق"
-    draw_smart(draw, (W // 2, 65), title_txt, 48, "#F7FAFF", anchor="mm", use_rtl=True)
+    draw_smart(draw, (W // 2, 62), title_txt, 48, "#F7FAFF", anchor="mm", use_rtl=True)
     lbl_color = "#C084FC" if (market == "US" and get_us_session_info()["is_night"]) else "#18E082"
-    draw_smart(draw, (W // 2, 128), market_label(market), 38, lbl_color, anchor="mm", use_rtl=True)
+    draw_smart(draw, (W // 2, 122), market_label(market), 38, lbl_color, anchor="mm", use_rtl=True)
+
+    # شريط متحرك لتحديث أفضل سهم عليه قوة تداول وزخم (🟢 -> 🔴 -> التالي تلقائياً)
+    t_info = ticker_info or {}
+    t_sym = t_info.get("symbol") or (str(rows_to_draw[0]["item"]["symbol"]) if rows_to_draw else "--")
+    t_sec = t_info.get("sector") or infer_sector_ar(market, t_sym)
+    t_pct = float(t_info.get("pct") or 0.0)
+    t_active = bool(t_info.get("active", t_pct > 0))
+    t_exhausted = bool(t_info.get("exhausted_prev"))
+    phase = int(t_info.get("phase") or 0)
+
+    bar_bg = "#36111C" if t_exhausted else ("#0E3126" if t_active else "#1E293B")
+    bar_bd = "#FF4D64" if t_exhausted else ("#18E082" if t_active else "#64748B")
+    bar_fg = "#FF4D64" if t_exhausted else ("#18E082" if t_active else "#FFD15C")
+    draw.rounded_rectangle((45, 168, W - 45, 240), radius=18, fill=bar_bg, outline=bar_bd, width=3)
+
+    if t_exhausted:
+        prev_s = t_info.get("prev_symbol") or ""
+        ticker_txt = f"🔴 انتهى زخم {prev_s}  |  تجديد تلقائي -> 🟢 {t_sym} ({t_sec}) {t_pct:+.2f}%"
+    elif t_active:
+        ticker_txt = f"🟢 زخم نشط: {t_sym}  [{t_sec}]  {t_pct:+.2f}%  |  تحديث تلقائي"
+    else:
+        ticker_txt = f"🟡 مراقبة الزخم: {t_sym}  [{t_sec}]  {t_pct:+.2f}%"
+
+    # حركة إزاحة أفقية خفيفة لمحاكاة الشريط المتحرك داخل الإطار
+    shift_x = (phase - 1) * 42
+    draw_smart(draw, (W // 2 + shift_x, 204), ticker_txt, 30, bar_fg, anchor="mm", use_rtl=True)
 
     for idx, entry in enumerate(rows_to_draw):
-        row_y = 350 + idx * 210
+        row_y = 415 + idx * 210
         item, tf_map, best_res = entry["item"], entry["tf_results"], entry["best"]
         liq_num = fmt_exact_integer(best_res.get("liquidity_value", 0))
         pct_val = best_res.get("session_change_pct", best_res.get("change", 0.0)) if market == "TASI" else best_res.get("change", 0.0)
@@ -1326,11 +1447,19 @@ def create_arabic_radar(market, rows_data):
 
         sym_str = str(item["symbol"])
         name_str = str(item.get("name") or "").strip()
-        draw_smart(draw, (1530, row_y - 44), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
+        sec_str = best_res.get("sector_ar") or infer_sector_ar(market, sym_str, name_str)
+
+        # اسم السهم + نشاطه/قطاعه يمين
+        draw_smart(draw, (1530, row_y - 46), sym_str, 40, "#FFFFFF", anchor="rm", use_rtl=False)
+        sec_x2 = 1530 - int(draw.textlength(sym_str, font=load_en_font(40))) - 18
+        sec_x1 = max(1250, sec_x2 - 175)
+        draw.rounded_rectangle((sec_x1, row_y - 70, sec_x2, row_y - 22), radius=10, fill="#1E293B", outline="#FFD15C", width=2)
+        draw_smart(draw, ((sec_x1 + sec_x2) // 2, row_y - 46), sec_str, 22, "#FFD15C", anchor="mm", use_rtl=True)
+
         if name_str and name_str != sym_str:
-            draw_smart(draw, (1530, row_y - 4), name_str[:24], 24, "#B2C6DE", anchor="rm", use_rtl=True)
-        draw.rounded_rectangle((1245, row_y - 68, 1425, row_y - 12), radius=12, fill=tag_bg, outline=tag_color, width=2)
-        draw_smart(draw, (1335, row_y - 40), tag_text, 26, tag_color, anchor="mm", use_rtl=True)
+            draw_smart(draw, (1530, row_y - 2), name_str[:24], 24, "#B2C6DE", anchor="rm", use_rtl=True)
+        draw.rounded_rectangle((1085, row_y - 68, 1240, row_y - 12), radius=12, fill=tag_bg, outline=tag_color, width=2)
+        draw_smart(draw, (1162, row_y - 40), tag_text, 25, tag_color, anchor="mm", use_rtl=True)
 
         if market == "CRYPTO":
             deals_num = fmt_exact_integer(best_res.get("deals_count", 0))
@@ -1338,11 +1467,6 @@ def create_arabic_radar(market, rows_data):
         else:
             extra_night = " | ليلي 🟣" if (market == "US" and best_res.get("overnight_mover")) else ""
             draw_smart(draw, (1530, row_y + 38), f"سيولة: {liq_num} {currency_ar(market)}{extra_night}", 29, "#C084FC" if extra_night else "#18E082", anchor="rm", use_rtl=True)
-
-        if market == "US" and best_res.get("reverse_split"):
-            sp = best_res["reverse_split"]
-            draw_smart(draw, (1210, row_y - 16), f"تقسيم عكسي: {sp.get('ratio', '')}", 26, "#FF4D64", anchor="rm", use_rtl=True)
-            draw_smart(draw, (1210, row_y + 22), f"تاريخ: {sp.get('date', '')}", 26, "#FFD15C", anchor="rm", use_rtl=True)
 
         for f_idx, tf_name in enumerate(ALL_TIMEFRAMES):
             cx = 920 - f_idx * 135
@@ -1358,7 +1482,7 @@ def create_arabic_radar(market, rows_data):
     return out
 
 # =========================================================
-# HTTP, TELEGRAM, SAHMK (/quote/{sym}/ & /market/summary/), US SPLITS
+# HTTP, TELEGRAM, SAHMK, US SPLITS
 # =========================================================
 
 async def get_json(session, url, headers=None, params=None, count_td=False):
@@ -1580,11 +1704,9 @@ def is_usdt_or_usd_pair(symbol: str) -> bool:
     if not s or "USDC" in s:
         return False
     if "/" in s:
-        quote = s.split("/", 1)[1]
-        return quote in ("USDT", "USD")
+        return s.split("/", 1)[1] in ("USDT", "USD")
     if "-" in s:
-        quote = s.split("-", 1)[1]
-        return quote in ("USDT", "USD")
+        return s.split("-", 1)[1] in ("USDT", "USD")
     return s.endswith("USDT") or s.endswith("USD")
 
 def order_z_to_a_random(items):
@@ -1610,9 +1732,7 @@ async def get_us_symbols(session):
     symbols, seen = [], set()
     for it in rows:
         sym = str(it.get("symbol", "")).strip().upper()
-        if not sym or sym in seen:
-            continue
-        if is_otc_or_pink(sym, it.get("exchange", ""), it.get("mic_code", ""), it.get("name", "")):
+        if not sym or sym in seen or is_otc_or_pink(sym, it.get("exchange", ""), it.get("mic_code", ""), it.get("name", "")):
             continue
         seen.add(sym)
         symbols.append({"symbol": sym, "name": str(it.get("name") or sym)})
@@ -1641,9 +1761,7 @@ async def get_sa_symbols(session):
         save_universe("TASI", ordered)
         return ordered
     await refresh_sahmk_summary(session)
-    if SAHMK_SUMMARY_CACHE["movers"]:
-        return SAHMK_SUMMARY_CACHE["movers"]
-    return cached
+    return SAHMK_SUMMARY_CACHE["movers"] or cached
 
 async def get_crypto_symbols(session):
     cached, updated_at = load_universe_with_age("CRYPTO")
@@ -1718,23 +1836,15 @@ async def td_fetch_multi_tf_batch(session, market, symbols_list):
             missing.append(sym)
     if not missing or not TWELVEDATA_API_KEY or not _can_call_td():
         return out
-
-    joined = ",".join(missing)
     req_params = {
-        "symbol": joined,
+        "symbol": ",".join(missing),
         "interval": "15min",
         "outputsize": BARS_DEPTH,
         "apikey": TWELVEDATA_API_KEY,
     }
     if market == "US":
         req_params["extended_hours"] = "true" if US_EXTENDED_HOURS else "false"
-
-    data = await get_json(
-        session,
-        f"{TWELVE_API}/time_series",
-        params=req_params,
-        count_td=True,
-    )
+    data = await get_json(session, f"{TWELVE_API}/time_series", params=req_params, count_td=True)
     raw_map = (
         {missing[0]: data}
         if (isinstance(data, dict) and "values" in data and len(missing) == 1)
@@ -1766,11 +1876,9 @@ async def sa_bars_all_tf(session, symbol):
     clean_sym = symbol.replace(".SR", "").strip().upper()
     now_ts = time.time()
     extracted = None
-
     cached_q = SAHMK_QUOTE_CACHE.get(clean_sym)
     if cached_q and (now_ts - cached_q["ts"]) < SAHMK_QUOTE_TTL:
         extracted = cached_q["extracted"]
-
     if not extracted and SAHMK_API_KEY:
         sum_quotes = SAHMK_SUMMARY_CACHE.get("quotes") or {}
         if clean_sym in sum_quotes:
@@ -1780,7 +1888,6 @@ async def sa_bars_all_tf(session, symbol):
             extracted = _extract_sahmk_quote_obj(qdata)
             if extracted:
                 SAHMK_QUOTE_CACHE[clean_sym] = {"ts": now_ts, "extracted": extracted}
-
     if extracted:
         q, p = extracted
         chg = float(q.get("change") or 0.0)
@@ -1788,16 +1895,7 @@ async def sa_bars_all_tf(session, symbol):
         vol = float(q.get("volume") or 0.0)
         if prev_p > 0 and abs(prev_p - p) > 1e-9:
             store_live_tick("TASI", clean_sym, prev_p, max(prev_p, p), min(prev_p, p), prev_p, vol * 0.8)
-        store_live_tick(
-            "TASI",
-            clean_sym,
-            float(q.get("open") or prev_p or p),
-            float(q.get("high") or max(prev_p, p)),
-            float(q.get("low") or min(prev_p, p)),
-            p,
-            vol,
-        )
-
+        store_live_tick("TASI", clean_sym, float(q.get("open") or prev_p or p), float(q.get("high") or max(prev_p, p)), float(q.get("low") or min(prev_p, p)), p, vol)
     ticks = get_live_ticks_bars("TASI", clean_sym)
     if not ticks:
         return {}
@@ -1815,17 +1913,13 @@ def ema(values, period):
 def rsi(values, period=14):
     if len(values) < period + 1:
         return None
-    gains, losses = [], []
-    for i in range(1, len(values)):
-        diff = values[i] - values[i - 1]
-        gains.append(max(0.0, diff))
-        losses.append(max(0.0, -diff))
+    gains = [max(0.0, values[i] - values[i - 1]) for i in range(1, len(values))]
+    losses = [max(0.0, values[i - 1] - values[i]) for i in range(1, len(values))]
     avg_g = sum(gains[-period:]) / period
     avg_l = sum(losses[-period:]) / period
     if avg_l == 0:
         return 100.0
-    rs = avg_g / avg_l
-    return 100.0 - (100.0 / (1.0 + rs))
+    return 100.0 - (100.0 / (1.0 + (avg_g / avg_l)))
 
 def atr(bars, period=14):
     if len(bars) < period + 1:
@@ -1843,7 +1937,7 @@ def vwap(bars):
         return None
     return sum(((x["high"] + x["low"] + x["close"]) / 3) * x["volume"] for x in recent) / tv
 
-def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, us_news=None, crypto_news=None, crypto_stats=None, symbol=""):
+def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None, us_news=None, crypto_news=None, crypto_stats=None, symbol="", name=""):
     bars = ensure_min_bars(bars, BARS_DEPTH)
     closes = [x["close"] for x in bars]
     vols = [x["volume"] for x in bars]
@@ -1907,6 +2001,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
 
     return {
         "tf": tf,
+        "sector_ar": infer_sector_ar(market, symbol, name),
         "closes_30": closes[-30:],
         "rsi_14": cur_rsi,
         "momentum_label_ar": mom_label,
@@ -1979,7 +2074,7 @@ async def process_market(session, market, symbols):
                     res = analyze(
                         tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]),
                         us_split=us_split, us_news=us_news, crypto_news=crypto_news,
-                        crypto_stats=crypto_stats, symbol=item["symbol"],
+                        crypto_stats=crypto_stats, symbol=item["symbol"], name=item.get("name", ""),
                     )
                     if market == "US" and res["price"] < US_MIN_PRICE:
                         continue
@@ -2001,7 +2096,7 @@ async def process_market(session, market, symbols):
             tf_res, best = {}, None
             for tf in ALL_TIMEFRAMES:
                 if tfs.get(tf):
-                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), symbol=item["symbol"])
+                    res = analyze(tfs[tf], market, tf, tfs.get(HIGHER_TF_MAP[tf]), symbol=item["symbol"], name=item.get("name", ""))
                     tf_res[tf] = res
                     direction = sync_targets_for_direction(market, item["symbol"], tf, res["price"], res["atr"], res["session_change_pct"])
                     res["hits"] = evaluate_targets_hits(
@@ -2018,12 +2113,13 @@ async def process_market(session, market, symbols):
     set_cursor(market, 0 if end >= len(symbols) else end)
     token, chat = bot_details(market)
     sent = 0
+    ticker_info = update_momentum_leader(market, radar_rows)
 
     if market == "TASI":
         for entry, rep in zip(radar_rows, reports):
             it, tf, res, tf_res = rep
             tag = "💹" if res.get("session_change_pct", 0) >= 0 else "📈"
-            p_rad = await asyncio.to_thread(create_arabic_radar, market, [entry])
+            p_rad = await asyncio.to_thread(create_arabic_radar, market, [entry], ticker_info)
             if await telegram_photo(session, token, chat, p_rad, f"{tag} {it['symbol']} - رادار"):
                 sent += 1
             p_dash = await asyncio.to_thread(create_arabic_dashboard, market, it, tf, res, res.get("hits", []), tf_res)
@@ -2031,7 +2127,7 @@ async def process_market(session, market, symbols):
                 sent += 1
     else:
         if radar_rows:
-            p_rad = await asyncio.to_thread(create_arabic_radar, market, radar_rows)
+            p_rad = await asyncio.to_thread(create_arabic_radar, market, radar_rows, ticker_info)
             tag0 = "🟣" if (market == "US" and radar_rows[0]["best"].get("overnight_mover")) else ("💹" if radar_rows[0]["best"].get("change", 0) >= 0 else "📈")
             if await telegram_photo(session, token, chat, p_rad, f"{tag0} {radar_rows[0]['item']['symbol']}"):
                 sent += 1
