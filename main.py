@@ -28,11 +28,11 @@ except ImportError:
         return str(text)
 
 # =========================================================
-# AI PRO MAX V18.30 - FULL CODE + TOP 10 + US SESSIONS
+# AI PRO MAX V18.29 - TASI DAILY % + US SESSIONS + OVERNIGHT 🟣 + SPARKLINE
 # =========================================================
 
 APP = "AI PRO MAX"
-VERSION = "V18.30"
+VERSION = "V18.29"
 
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CRYPTO_TOKEN = os.getenv("CRYPTO_TOKEN", "").strip()
@@ -49,9 +49,6 @@ US_EXTENDED_HOURS = os.getenv("US_EXTENDED_HOURS", "true").strip().lower() in ("
 US_OVERNIGHT_MOVERS_URL = os.getenv("US_OVERNIGHT_MOVERS_URL", "").strip()
 US_OVERNIGHT_TTL = int(os.getenv("US_OVERNIGHT_TTL", "300"))
 US_OVERNIGHT_MIN_MOVE_PCT = float(os.getenv("US_OVERNIGHT_MIN_MOVE_PCT", "2.0"))
-
-TOP_MOVERS_COUNT = int(os.getenv("TOP_MOVERS_COUNT", "10"))
-TOP_SUMMARY_INTERVAL = int(os.getenv("TOP_SUMMARY_INTERVAL", "900"))
 
 BARS_DEPTH = 30
 SPLITS_TTL = 30 * 86400
@@ -108,7 +105,7 @@ CRYPTO_RSS_FEEDS = [
 ]
 
 WIDTH = 2400
-HEIGHT = 3350
+HEIGHT = 3760
 
 logging.basicConfig(
     level=logging.INFO,
@@ -128,7 +125,6 @@ CRYPTO_VOL_CACHE = {}
 SAHMK_SUMMARY_CACHE = {"ts": 0.0, "quotes": {}, "movers": []}
 SAHMK_QUOTE_CACHE = {}
 US_OVERNIGHT_CACHE = {"ts": 0.0, "symbols": set(), "pct_map": {}}
-LAST_TOP_SUMMARY_TS = {"US": 0.0, "TASI": 0.0, "CRYPTO": 0.0}
 
 POS_KEYWORDS = (
     "partnership", "partner", "invest", "investment", "funding", "backed",
@@ -393,15 +389,15 @@ def get_us_session_info():
     et_offset = -4 if 3 <= now_utc.month <= 11 else -5
     now_et = now_utc + timedelta(hours=et_offset)
     if now_et.weekday() >= 5:
-        return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "badge": "🟣", "is_night": True}
+        return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "is_night": True}
     mins = now_et.hour * 60 + now_et.minute
     if 240 <= mins < 570:
-        return {"code": "PRE", "label": "قبل الافتتاح 🟠", "badge": "🟠", "is_night": False}
+        return {"code": "PRE", "label": "قبل الافتتاح 🟠", "is_night": False}
     if 570 <= mins < 960:
-        return {"code": "REGULAR", "label": "التداول 🟢", "badge": "🟢", "is_night": False}
+        return {"code": "REGULAR", "label": "التداول 🟢", "is_night": False}
     if 960 <= mins < 1200:
-        return {"code": "AFTER", "label": "بعد الإغلاق 🔵", "badge": "🔵", "is_night": False}
-    return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "badge": "🟣", "is_night": True}
+        return {"code": "AFTER", "label": "بعد الإغلاق 🔵", "is_night": False}
+    return {"code": "OVERNIGHT", "label": "التداول الليلي 🟣", "is_night": True}
 
 def get_us_session_label():
     return get_us_session_info()["label"]
@@ -724,99 +720,6 @@ def save_us_split(symbol, entry):
     con.close()
 
 # =========================================================
-# TOP 10 MOVERS SUMMARY
-# =========================================================
-
-def collect_top_movers(market: str, limit: int = TOP_MOVERS_COUNT):
-    entries = []
-    if market == "TASI":
-        quotes = SAHMK_SUMMARY_CACHE.get("quotes") or {}
-        for sym, q in quotes.items():
-            try:
-                pct = float(q.get("change_percent") or 0.0)
-                price = float(q.get("price") or q.get("close") or 0.0)
-                vol = float(q.get("volume") or 0.0)
-                entries.append({
-                    "symbol": str(sym).upper(),
-                    "pct": pct,
-                    "abs_pct": abs(pct),
-                    "price": price,
-                    "liq": price * vol if price > 0 and vol > 0 else 0.0,
-                    "night": False,
-                })
-            except Exception:
-                continue
-    else:
-        overnight_syms = US_OVERNIGHT_CACHE.get("symbols") or set()
-        overnight_map = US_OVERNIGHT_CACHE.get("pct_map") or {}
-        prefix = f"{market}:"
-        for key, cache_obj in TD_BARS_CACHE.items():
-            if not key.startswith(prefix):
-                continue
-            sym = key.split(":", 1)[1].upper()
-            bars = (cache_obj.get("tfs") or {}).get("15m") or (cache_obj.get("tfs") or {}).get("5m") or []
-            if len(bars) < 2:
-                continue
-            prev_c = float(bars[-2].get("close") or 0.0)
-            last_c = float(bars[-1].get("close") or 0.0)
-            vol = float(bars[-1].get("volume") or 0.0)
-            if prev_c <= 0 or last_c <= 0:
-                continue
-            pct = overnight_map.get(sym, ((last_c / prev_c) - 1.0) * 100.0)
-            entries.append({
-                "symbol": sym,
-                "pct": float(pct),
-                "abs_pct": abs(float(pct)),
-                "price": last_c,
-                "liq": last_c * vol if vol > 0 else 0.0,
-                "night": (market == "US" and (sym in overnight_syms or get_us_session_info()["is_night"])),
-            })
-
-    entries.sort(key=lambda x: (x["abs_pct"], x["liq"]), reverse=True)
-    return entries[:limit]
-
-def format_top_movers_message(market: str, limit: int = TOP_MOVERS_COUNT) -> str:
-    movers = collect_top_movers(market, limit=limit)
-    unit = "ريال" if market == "TASI" else "دولار"
-    sess_badge = get_us_session_info()["badge"] if market == "US" else ("🇸🇦" if market == "TASI" else "🪙")
-    header = f"⚡ ملخص أسرع {limit} تحركاً الآن | {market_label(market)} {sess_badge}"
-    if not movers:
-        return f"{header}\nلا توجد بيانات كافية بعد في الكاش."
-
-    lines = [header]
-    for i, row in enumerate(movers, 1):
-        pct = row["pct"]
-        arrow = "🟢 ▲" if pct > 0 else ("🔴 ▼" if pct < 0 else "⚪")
-        night_tag = " 🟣" if (market == "US" and row.get("night")) else ""
-        liq_txt = f" | سيولة: {fmt_exact_integer(row['liq'])} {unit}" if row["liq"] > 0 else ""
-        lines.append(
-            f"{i:02d}. <code>{row['symbol']}</code>{night_tag} {arrow} <b>{pct:+.2f}%</b> | {fmt_num(row['price'])} {unit}{liq_txt}"
-        )
-    return "\n".join(lines)
-
-async def maybe_send_top_movers_summary(session, market: str, force: bool = False):
-    token, chat = bot_details(market)
-    if not token or not chat:
-        return False
-    now_ts = time.time()
-    if not force and (now_ts - LAST_TOP_SUMMARY_TS.get(market, 0.0)) < TOP_SUMMARY_INTERVAL:
-        return False
-    msg = format_top_movers_message(market, limit=TOP_MOVERS_COUNT)
-    try:
-        async with session.post(
-            f"{TELEGRAM_API}/bot{token}/sendMessage",
-            json={"chat_id": chat, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=aiohttp.ClientTimeout(total=15),
-        ) as resp:
-            data = await resp.json(content_type=None)
-            if resp.status == 200 and data.get("ok"):
-                LAST_TOP_SUMMARY_TS[market] = now_ts
-                return True
-    except Exception:
-        pass
-    return False
-
-# =========================================================
 # CRYPTO & US NEWS + OVERNIGHT MOVERS + FALLBACK STATS
 # =========================================================
 
@@ -1121,6 +1024,79 @@ def money_ar(value, market):
 # DASHBOARD & RADAR
 # =========================================================
 
+def draw_sparkline_panel(image, draw, x1, y1, x2, y2, result, is_up, accent_main, accent_border, navy_panel, navy_border, gold, muted, white):
+    draw.rounded_rectangle((x1, y1, x2, y2), radius=32, fill=navy_panel, outline=navy_border, width=3)
+
+    tf_ar = TF_AR_NAMES.get(result.get("tf", "1h"), "1 ساعة")
+    rsi_val = result.get("rsi_14")
+    rsi_txt = f"{rsi_val:.1f}" if rsi_val is not None else "--"
+    mom_label = result.get("momentum_label_ar", "زخم متصاعد" if is_up else "زخم هابط")
+    rr_ratio = result.get("rr_ratio")
+    rr_txt = f"1:{rr_ratio:.1f}" if rr_ratio is not None else "--"
+
+    draw_smart(draw, (x2 - 45, y1 + 56), f"مسار حركة 30 شمعة الأخيرة ({tf_ar}) مع VWAP", 50, gold, anchor="rm", use_rtl=True)
+    draw_smart(draw, (x1 + 45, y1 + 48), f"RSI (14): {rsi_txt} ({mom_label})", 36, accent_main, anchor="lm", use_rtl=True)
+    draw_smart(draw, (x1 + 45, y1 + 98), f"العائد/المخاطرة R:R: {rr_txt}", 34, white, anchor="lm", use_rtl=True)
+
+    closes = result.get("closes_30") or []
+    if len(closes) < 2:
+        draw_smart(draw, ((x1 + x2) // 2, (y1 + y2) // 2 + 30), "لا توجد بيانات كافية لرسم المنحنى", 38, muted, anchor="mm", use_rtl=True)
+        return
+
+    chart_x1 = x1 + 90
+    chart_x2 = x2 - 90
+    chart_y1 = y1 + 195
+    chart_y2 = y2 - 75
+
+    vals = [float(v) for v in closes[-30:]]
+    vwap_val = result.get("vwap")
+    ref_line = float(result.get("weekly_resistance") or max(vals))
+    min_v = min(vals + ([float(vwap_val)] if vwap_val else []))
+    max_v = max(vals + ([ref_line] if ref_line else []))
+    span = max(1e-9, max_v - min_v)
+
+    def _to_y(val):
+        ratio = (float(val) - min_v) / span
+        return int(chart_y2 - ratio * (chart_y2 - chart_y1))
+
+    # خط المقاومة/الهدف العلوي المتقطع
+    ref_y = _to_y(ref_line)
+    for gx in range(chart_x1, chart_x2, 26):
+        draw.line((gx, ref_y, min(chart_x2, gx + 14), ref_y), fill="#7A3854", width=2)
+
+    # خط VWAP المتقطع
+    if vwap_val is not None:
+        vw_y = _to_y(vwap_val)
+        for gx in range(chart_x1, chart_x2, 22):
+            draw.line((gx, vw_y, min(chart_x2, gx + 12), vw_y), fill="#3B6EA5", width=2)
+
+    # إحداثيات النقاط الـ 30
+    n_pts = len(vals)
+    pts = []
+    for i, val in enumerate(vals):
+        px = chart_x1 if n_pts == 1 else int(chart_x1 + (i / (n_pts - 1)) * (chart_x2 - chart_x1))
+        py = _to_y(val)
+        pts.append((px, py))
+
+    # تعبئة شبه شفافة أسفل المنحنى
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    poly = pts + [(pts[-1][0], chart_y2), (pts[0][0], chart_y2)]
+    fill_rgba = (24, 224, 130, 36) if is_up else (255, 77, 100, 36)
+    odraw.polygon(poly, fill=fill_rgba)
+    merged = Image.alpha_composite(image.convert("RGBA"), overlay)
+    image.paste(merged.convert("RGB"))
+
+    draw.line(pts, fill=accent_main, width=6)
+    for px, py in pts:
+        r = 9 if (px, py) == pts[-1] else 6
+        draw.ellipse((px - r, py - r, px + r, py + r), fill=accent_main, outline="#06101E", width=2)
+
+    # تسميات القاع وآخر سعر
+    min_idx = vals.index(min(vals))
+    draw_smart(draw, (pts[min_idx][0], min(chart_y2 - 12, pts[min_idx][1] + 34)), fmt_num(vals[min_idx]), 30, muted, anchor="mm", use_rtl=False)
+    draw_smart(draw, (pts[-1][0] - 10, max(chart_y1 - 12, pts[-1][1] - 32)), fmt_num(vals[-1]), 34, white, anchor="rm", use_rtl=False)
+
 def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#06101E")
     draw = ImageDraw.Draw(image)
@@ -1145,7 +1121,6 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     muted, gold, gold_soft = "#B2C6DE", "#FFD15C", "#2E2510"
 
     accent_main = green if is_up else red
-    accent_bg = green_soft if is_up else red_soft
     accent_border = green_border if is_up else red_border
     badge_bg = green_soft if tone == "UP" else (red_soft if tone == "DOWN" else navy_card)
     badge_border = green_border if tone == "UP" else (red_border if tone == "DOWN" else navy_border)
@@ -1238,8 +1213,14 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
     draw_smart(draw, (WIDTH - 95, 760), f"تأكيد الفريم الأكبر: {htf_label}", 44, green if htf_confirmed else gold, anchor="rm", use_rtl=True)
     draw_smart(draw, (95, 760), f"مقاومة أسبوعية: {fmt_num(result['weekly_resistance'])}", 44, gold, anchor="lm", use_rtl=True)
 
-    panel_box(50, 835, WIDTH - 50, 1390, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 890), "حجم التداول والسيولة والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
+    # لوحة مسار 30 شمعة الأخيرة مع VWAP و RSI و R:R
+    draw_sparkline_panel(
+        image, draw, 50, 835, WIDTH - 50, 1245,
+        result, is_up, accent_main, accent_border, navy_panel, navy_border, gold, muted, white,
+    )
+
+    panel_box(50, 1265, WIDTH - 50, 1820, fill=navy_panel, outline=navy_border, width=3)
+    draw_smart(draw, (WIDTH - 95, 1320), "حجم التداول والسيولة والتجميع والاختراقات", 56, gold, anchor="rm", use_rtl=True)
 
     if market == "CRYPTO":
         metrics = [
@@ -1263,46 +1244,46 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
         row, col = idx // 3, idx % 3
         box_x2 = (WIDTH - 95) - col * 747
         box_x1 = box_x2 - 716
-        box_y1 = 945 + row * 210
+        box_y1 = 1375 + row * 210
         draw.rounded_rectangle((box_x1, box_y1, box_x2, box_y1 + 185), radius=22, fill=navy_card, outline=navy_border, width=2)
         draw_smart(draw, (box_x2 - 24, box_y1 + 42), label, 40, muted, anchor="rm", use_rtl=True)
         draw_smart(draw, ((box_x1 + box_x2) // 2, box_y1 + 132), str(val_str)[:36], 38, val_color, anchor="mm", use_rtl=True)
 
-    panel_box(50, 1410, WIDTH - 50, 2010, fill=navy_panel, outline=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 1463), "تأكيد الدخول ووقف الخسارة ومناطق العرض والطلب", 56, gold, anchor="rm", use_rtl=True)
+    panel_box(50, 1840, WIDTH - 50, 2440, fill=navy_panel, outline=navy_border, width=3)
+    draw_smart(draw, (WIDTH - 95, 1893), "تأكيد الدخول ووقف الخسارة ومناطق العرض والطلب", 56, gold, anchor="rm", use_rtl=True)
 
     entry_title = "تأكيد دخول (مؤكد)" if result.get("entry_confirmed") else "منطقة الدخول المقترحة"
-    draw.rounded_rectangle((1235, 1520, WIDTH - 95, 1630), radius=20, fill=blue_soft, outline=blue_border, width=3)
-    draw.ellipse((WIDTH - 155, 1555, WIDTH - 115, 1595), fill="#2563EB", outline="#93C5FD", width=3)
-    draw_smart(draw, (WIDTH - 175, 1575), f"{entry_title}: {fmt_num(result['entry_low'])} - {fmt_num(result['entry_high'])}", 42, blue, anchor="rm", use_rtl=True)
+    draw.rounded_rectangle((1235, 1950, WIDTH - 95, 2060), radius=20, fill=blue_soft, outline=blue_border, width=3)
+    draw.ellipse((WIDTH - 155, 1985, WIDTH - 115, 2025), fill="#2563EB", outline="#93C5FD", width=3)
+    draw_smart(draw, (WIDTH - 175, 2005), f"{entry_title}: {fmt_num(result['entry_low'])} - {fmt_num(result['entry_high'])}", 42, blue, anchor="rm", use_rtl=True)
 
-    draw.rounded_rectangle((95, 1520, 1205, 1630), radius=20, fill=red_soft, outline=red_border, width=3)
-    draw.ellipse((1145, 1555, 1185, 1595), fill="#DC2626", outline="#FCA5A5", width=3)
-    draw_smart(draw, (1125, 1575), f"وقف خسارة 2%: {fmt_num(result['stop_loss'])} {currency_ar(market)}", 42, red, anchor="rm", use_rtl=True)
+    draw.rounded_rectangle((95, 1950, 1205, 2060), radius=20, fill=red_soft, outline=red_border, width=3)
+    draw.ellipse((1145, 1985, 1185, 2025), fill="#DC2626", outline="#FCA5A5", width=3)
+    draw_smart(draw, (1125, 2005), f"وقف خسارة 2%: {fmt_num(result['stop_loss'])} {currency_ar(market)}", 42, red, anchor="rm", use_rtl=True)
 
-    draw.rounded_rectangle((1235, 1650, WIDTH - 95, 1760), radius=20, fill=green_soft, outline=green_border, width=2)
-    draw_smart(draw, (WIDTH - 125, 1705), f"منطقة الطلب: {fmt_num(result['demand_low'])} - {fmt_num(result['demand_high'])}", 42, green, anchor="rm", use_rtl=True)
+    draw.rounded_rectangle((1235, 2080, WIDTH - 95, 2190), radius=20, fill=green_soft, outline=green_border, width=2)
+    draw_smart(draw, (WIDTH - 125, 2135), f"منطقة الطلب: {fmt_num(result['demand_low'])} - {fmt_num(result['demand_high'])}", 42, green, anchor="rm", use_rtl=True)
 
-    draw.rounded_rectangle((95, 1650, 1205, 1760), radius=20, fill=red_soft, outline=red_border, width=2)
-    draw_smart(draw, (1175, 1705), f"منطقة العرض: {fmt_num(result['supply_low'])} - {fmt_num(result['supply_high'])}", 42, red, anchor="rm", use_rtl=True)
+    draw.rounded_rectangle((95, 2080, 1205, 2190), radius=20, fill=red_soft, outline=red_border, width=2)
+    draw_smart(draw, (1175, 2135), f"منطقة العرض: {fmt_num(result['supply_low'])} - {fmt_num(result['supply_high'])}", 42, red, anchor="rm", use_rtl=True)
 
     emas = result.get("ema", {})
     ema_line = f"متوسط 10: {fmt_num(emas.get(10))}  |  متوسط 14: {fmt_num(emas.get(14))}  |  متوسط 25: {fmt_num(emas.get(25))}  |  متوسط 50: {fmt_num(emas.get(50))}"
-    draw_smart(draw, (WIDTH // 2, 1830), ema_line, 42, white, anchor="mm", use_rtl=True)
+    draw_smart(draw, (WIDTH // 2, 2260), ema_line, 42, white, anchor="mm", use_rtl=True)
 
     htf_name_ar = TF_AR_NAMES.get(HIGHER_TF_MAP.get(tf, "1h"), "1 ساعة")
-    draw.rounded_rectangle((95, 1885, WIDTH - 95, 1975), radius=18, fill=green_soft if htf_confirmed else navy_card, outline=green_border if htf_confirmed else navy_border, width=2)
-    draw_smart(draw, (WIDTH // 2, 1930), f"حالة الفريم الأكبر ({htf_name_ar}): {htf_label}", 44, green if htf_confirmed else gold, anchor="mm", use_rtl=True)
+    draw.rounded_rectangle((95, 2315, WIDTH - 95, 2405), radius=18, fill=green_soft if htf_confirmed else navy_card, outline=green_border if htf_confirmed else navy_border, width=2)
+    draw_smart(draw, (WIDTH // 2, 2360), f"حالة الفريم الأكبر ({htf_name_ar}): {htf_label}", 44, green if htf_confirmed else gold, anchor="mm", use_rtl=True)
 
-    panel_box(50, 2030, WIDTH - 50, 3200, fill=navy_panel, outline=navy_border, width=3)
+    panel_box(50, 2460, WIDTH - 50, 3630, fill=navy_panel, outline=navy_border, width=3)
     targets_title = "الأهداف الصاعدة من 1 إلى 20" if is_up else "الأهداف الهبوطية من 1 إلى 20"
-    draw_smart(draw, (WIDTH - 95, 2087), targets_title, 62, gold, anchor="rm", use_rtl=True)
+    draw_smart(draw, (WIDTH - 95, 2517), targets_title, 62, gold, anchor="rm", use_rtl=True)
     targets = get_targets(market, symbol, tf)
     for idx, (number, target_price, hit) in enumerate(targets[:20]):
         col, row = idx // 10, idx % 10
         x2 = (WIDTH - 95) - col * 1120
         x1 = x2 - 1090
-        y1 = 2155 + row * 98
+        y1 = 2585 + row * 98
         is_hit = bool(hit)
         box_bg = hit_bg if is_hit else navy_card
         box_outline = hit_border if is_hit else navy_border
@@ -1311,9 +1292,9 @@ def create_arabic_dashboard(market, item, tf, result, hits, tf_results=None):
         mark = "تم تحقيق هدف" if is_hit else ("هدف صاعد" if is_up else "هدف هابط")
         draw_smart(draw, (x2 - 24, y1 + 42), f"{mark} {number:02d}: {money_ar(target_price, market)}", 45, txt_color, anchor="rm", use_rtl=True)
 
-    draw.line((65, 3225, WIDTH - 65, 3225), fill=navy_border, width=3)
-    draw_smart(draw, (WIDTH - 95, 3280), f"{APP} {VERSION}", 46, accent_main, anchor="rm", use_rtl=True)
-    draw_smart(draw, (95, 3280), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 44, muted, anchor="lm", use_rtl=False)
+    draw.line((65, 3655, WIDTH - 65, 3655), fill=navy_border, width=3)
+    draw_smart(draw, (WIDTH - 95, 3710), f"{APP} {VERSION}", 46, accent_main, anchor="rm", use_rtl=True)
+    draw_smart(draw, (95, 3710), datetime.now().strftime("%Y-%m-%d  %H:%M:%S"), 44, muted, anchor="lm", use_rtl=False)
 
     out = io.BytesIO()
     image.save(out, format="PNG", optimize=False, compress_level=3)
@@ -1523,16 +1504,13 @@ def order_movers_top_gainers_then_losers(market, universe):
     )
     return gainers + losers
 
-async def telegram_text(session, token, chat, message, parse_mode=None):
+async def telegram_text(session, token, chat, message):
     if not token or not chat:
         return False
-    payload = {"chat_id": chat, "text": message, "disable_web_page_preview": True}
-    if parse_mode:
-        payload["parse_mode"] = parse_mode
     try:
         async with session.post(
             f"{TELEGRAM_API}/bot{token}/sendMessage",
-            json=payload,
+            json={"chat_id": chat, "text": message, "disable_web_page_preview": True},
             timeout=aiohttp.ClientTimeout(total=15),
         ) as resp:
             data = await resp.json(content_type=None)
@@ -1566,21 +1544,17 @@ async def start_webhook_server(http_session):
             msg = payload.get("message") or {}
             txt = (msg.get("text") or "").strip()
             cid = (msg.get("chat") or {}).get("id")
-            if cid:
+            if txt.startswith("/start") and cid:
                 tok, _ = bot_details(market)
-                if txt.startswith("/top"):
-                    msg_top = format_top_movers_message(market, limit=TOP_MOVERS_COUNT)
-                    asyncio.create_task(telegram_text(req.app["http_session"], tok, cid, msg_top, parse_mode="HTML"))
-                elif txt.startswith("/start"):
-                    cnt = len(UNIVERSES_REF.get(market, []))
-                    pos = get_cursor(market)
-                    extra = ""
-                    if market == "TASI":
-                        d_used, h_used = _get_sahmk_day_stats()
-                        extra = f" | SAHMK: {d_used}/{SAHMK_DAILY_SOFT_CAP} (الساعة: {h_used})"
-                    asyncio.create_task(
-                        telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}{extra}")
-                    )
+                cnt = len(UNIVERSES_REF.get(market, []))
+                pos = get_cursor(market)
+                extra = ""
+                if market == "TASI":
+                    d_used, h_used = _get_sahmk_day_stats()
+                    extra = f" | SAHMK: {d_used}/{SAHMK_DAILY_SOFT_CAP} (الساعة: {h_used})"
+                asyncio.create_task(
+                    telegram_text(req.app["http_session"], tok, cid, f"⚡ {APP} {VERSION}\nالسوق: {market} | الرموز: {cnt:,} | المؤشر: {pos:,}{extra}")
+                )
             return web.json_response({"ok": True})
         app.router.add_post(f"/telegram/{m}", _cb)
     runner = web.AppRunner(app, access_log=None)
@@ -1838,6 +1812,21 @@ def ema(values, period):
         res = alpha * v + (1 - alpha) * res
     return res
 
+def rsi(values, period=14):
+    if len(values) < period + 1:
+        return None
+    gains, losses = [], []
+    for i in range(1, len(values)):
+        diff = values[i] - values[i - 1]
+        gains.append(max(0.0, diff))
+        losses.append(max(0.0, -diff))
+    avg_g = sum(gains[-period:]) / period
+    avg_l = sum(losses[-period:]) / period
+    if avg_l == 0:
+        return 100.0
+    rs = avg_g / avg_l
+    return 100.0 - (100.0 / (1.0 + rs))
+
 def atr(bars, period=14):
     if len(bars) < period + 1:
         return None
@@ -1863,6 +1852,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     last_low = min(x["low"] for x in bars[-3:])
     cur_atr = atr(bars)
     cur_vwap = vwap(bars)
+    cur_rsi = rsi(closes, 14)
     emas = {p: ema(closes, p) for p in (10, 14, 25, 50)}
     raw_vol = vols[-1]
     avg_vol = sum(vols[-21:-1]) / 20
@@ -1896,7 +1886,31 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
     htf_ok = bool(higher_tf_bars and len(higher_tf_bars) >= 20 and higher_tf_bars[-1]["close"] >= higher_tf_bars[-2]["close"])
     split_info = us_split if market == "US" else None
     risk_lvl = 3 if ((market == "US" and split_info) or (crypto_news and crypto_news["kind"] == "neg") or (us_news and us_news["kind"] == "neg")) else (1 if htf_ok else 2)
+
+    stop_loss = price * (1 - STOP_LOSS_PCT / 100)
+    step = (cur_atr * 0.5) if (cur_atr and cur_atr > 0) else (price * 0.01)
+    target_1 = (price + step) if direction == "UP" else max(0.0001, price - step)
+    risk_dist = abs(price - stop_loss)
+    reward_dist = abs(target_1 - price)
+    rr_ratio = (reward_dist / risk_dist) if risk_dist > 0 else None
+
+    if cur_rsi is None:
+        mom_label = "زخم متصاعد" if direction == "UP" else "زخم هابط"
+    elif cur_rsi >= 70:
+        mom_label = "تشبع شرائي"
+    elif cur_rsi <= 30:
+        mom_label = "تشبع بيعي"
+    elif direction == "UP":
+        mom_label = "زخم متصاعد"
+    else:
+        mom_label = "زخم هابط"
+
     return {
+        "tf": tf,
+        "closes_30": closes[-30:],
+        "rsi_14": cur_rsi,
+        "momentum_label_ar": mom_label,
+        "rr_ratio": rr_ratio,
         "price": price,
         "high": last_high,
         "low": last_low,
@@ -1930,7 +1944,7 @@ def analyze(bars, market="CRYPTO", tf="15m", higher_tf_bars=None, us_split=None,
         "entry_low": min(support, price),
         "entry_high": price,
         "entry_confirmed": price >= prev,
-        "stop_loss": price * (1 - STOP_LOSS_PCT / 100),
+        "stop_loss": stop_loss,
         "risk_level": risk_lvl,
         "reverse_split": split_info,
         "us_news": us_news if market == "US" else None,
@@ -2028,7 +2042,6 @@ async def process_market(session, market, symbols):
             if await telegram_photo(session, token, chat, p_dash, f"{tag1} {it['symbol']}"):
                 sent += 1
 
-    await maybe_send_top_movers_summary(session, market)
     log.info("%s scanned %s/%s | sent=%s", market, end, len(symbols), sent)
 
 async def main():
